@@ -9,6 +9,7 @@
   "exports": {
     ".": "./index.js",
     "./v5": "./index-v5.js",
+    "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
@@ -19,18 +20,28 @@
   "files": [
     "index.js",
     "index-v5.js",
+    "client.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md"
   ],
   "scripts": {
-    "test": "node --test --test-isolation=none test/prompt-zh.test.mjs",
-    "check": "node --check index.js && node --check index-v5.js"
+    "test": "node --test --test-isolation=none test/prompt-zh.test.mjs test/client.test.mjs",
+    "check": "node --check index.js && node --check index-v5.js && node --check client.js"
   },
   "dsh": {
     "engines": {
       "dsh": ">=0.2.0-rc.2"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     },
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -42,5 +53,17 @@
   },
   "cordis": {
     "name": "dsh-prompt-zh"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": ">=3.18.0",
+    "react": ">=18.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
   }
 }

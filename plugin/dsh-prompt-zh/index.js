@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const name = "dsh-prompt-zh";
 
@@ -288,46 +288,125 @@ export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
   customPrompt: DEFAULT_CUSTOM_PROMPT
 });
 
-function collectHostModuleAnchors() {
-  const anchors = [];
-  if (process.env.DSH_PROMPT_ZH_HOST_MODULES) {
-    anchors.push(join(process.env.DSH_PROMPT_ZH_HOST_MODULES, "__anchor__.cjs"));
-  }
-  if (process.env.DSH_TEST_HOST_ROOT) {
-    anchors.push(join(process.env.DSH_TEST_HOST_ROOT, "package.json"));
+function collectHostAnchorDirs() {
+  const dirs = [];
+  const push = (d) => {
+    if (typeof d === "string" && d && !dirs.includes(d)) dirs.push(d);
+  };
+  if (process.env.DSH_PROMPT_ZH_HOST_MODULES) push(process.env.DSH_PROMPT_ZH_HOST_MODULES);
+  if (process.env.DSH_TEST_HOST_ROOT) push(process.env.DSH_TEST_HOST_ROOT);
+  if (typeof process.resourcesPath === "string" && process.resourcesPath !== "") {
+    push(join(process.resourcesPath, "app.asar", "dsh"));
+    push(join(process.resourcesPath, "app.asar"));
   }
   if (process.argv[1] && !process.argv[1].startsWith("-")) {
-    anchors.push(resolve(process.argv[1]));
+    push(dirname(resolve(process.argv[1])));
   }
-  if (typeof process.resourcesPath === "string" && process.resourcesPath !== "") {
-    anchors.push(join(process.resourcesPath, "app.asar", "dsh", "package.json"));
-    anchors.push(join(process.resourcesPath, "app.asar", "package.json"));
+  try {
+    push(process.cwd());
+  } catch {}
+  try {
+    push(dirname(fileURLToPath(import.meta.url)));
+  } catch {}
+  return dirs;
+}
+
+function resolvePackageRoot(resolvedFile, pkgName) {
+  let dir = dirname(resolvedFile);
+  for (let i = 0; i < 12; i += 1) {
+    try {
+      const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+      if (manifest && manifest.name === pkgName) return { root: dir, manifest };
+    } catch {}
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
   }
-  anchors.push(import.meta.url);
-  return anchors;
+  return null;
+}
+
+function pickEsmFirstEntries(root, manifest, fallbackFile) {
+  const entries = [];
+  const add = (rel) => {
+    if (typeof rel !== "string" || !rel) return;
+    const abs = resolve(root, rel);
+    if (!entries.includes(abs)) entries.push(abs);
+  };
+  const pick = (v) => {
+    if (typeof v === "string") return v;
+    if (v && typeof v === "object") {
+      for (const k of ["import", "module", "default", "node", "require"]) {
+        if (typeof v[k] === "string" && v[k].startsWith("./")) return v[k];
+      }
+    }
+    return undefined;
+  };
+  const exp = manifest?.exports;
+  const dot = exp && typeof exp === "object" && "." in exp ? exp["."] : exp;
+  add(pick(dot));
+  add(manifest?.module);
+  add(manifest?.main);
+  if (fallbackFile && !entries.includes(fallbackFile)) entries.push(fallbackFile);
+  return entries;
 }
 
 export function loadHostSchemastery() {
-  for (const anchor of collectHostModuleAnchors()) {
+  const pkgName = "@deepseek-ai/schemastery";
+  const loaderReq = createRequire(import.meta.url);
+  for (const dir of collectHostAnchorDirs()) {
+    let resolvedFile;
     try {
-      const targetAnchor = anchor.startsWith("file://") ? anchor : pathToFileURL(anchor).href;
-      if (!anchor.startsWith("file://") && !existsSync(anchor)) continue;
-      const req = createRequire(targetAnchor);
-      const mod = req("@deepseek-ai/schemastery");
-      const S = mod?.default ?? mod;
-      if (S && typeof S.object === "function") return S;
-    } catch (err) {
-      if (
-        err &&
-        err.code !== "MODULE_NOT_FOUND" &&
-        err.code !== "ERR_MODULE_NOT_FOUND" &&
-        err.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED"
-      ) {
-        continue;
-      }
+      resolvedFile = createRequire(join(dir, "__prompt_zh_anchor__.cjs")).resolve(pkgName);
+    } catch {
+      continue;
+    }
+    const found = resolvePackageRoot(resolvedFile, pkgName);
+    const candidates = found
+      ? pickEsmFirstEntries(found.root, found.manifest, resolvedFile)
+      : [resolvedFile];
+    for (const file of candidates) {
+      try {
+        const mod = loaderReq(file);
+        const S = mod?.default ?? mod;
+        if (S && typeof S.object === "function") return S;
+      } catch {}
     }
   }
   return null;
+}
+
+export async function loadHostSchemasteryAsync() {
+  const pkgName = "@deepseek-ai/schemastery";
+  const hasExplicitOverride = Boolean(
+    process.env.DSH_PROMPT_ZH_HOST_MODULES || process.env.DSH_TEST_HOST_ROOT
+  );
+  if (!hasExplicitOverride) {
+    try {
+      const mod = await import(pkgName);
+      const S = mod?.default ?? mod;
+      if (S && typeof S.object === "function") return S;
+    } catch {}
+  }
+  for (const dir of collectHostAnchorDirs()) {
+    let resolvedFile;
+    try {
+      resolvedFile = createRequire(join(dir, "__prompt_zh_anchor__.cjs")).resolve(pkgName);
+    } catch {
+      continue;
+    }
+    const found = resolvePackageRoot(resolvedFile, pkgName);
+    const candidates = found
+      ? pickEsmFirstEntries(found.root, found.manifest, resolvedFile)
+      : [resolvedFile];
+    for (const file of candidates) {
+      try {
+        const mod = await import(pathToFileURL(file).href);
+        const S = mod?.default ?? mod;
+        if (S && typeof S.object === "function") return S;
+      } catch {}
+    }
+  }
+  return loadHostSchemastery();
 }
 
 export function unwrapVolatile(value) {
@@ -418,7 +497,7 @@ export function createConfigSchema(schema, defaultPrompt = DEFAULT_CUSTOM_PROMPT
   });
 }
 
-export const Config = createConfigSchema(loadHostSchemastery(), DEFAULT_CUSTOM_PROMPT);
+export const Config = createConfigSchema(await loadHostSchemasteryAsync(), DEFAULT_CUSTOM_PROMPT);
 export const THINKING_LANG_RULE = "除非用户明确要求使用其他语言，否则请全程使用中文进行内部思考（思维链/Reasoning）与最终回复；严禁使用英文思维链（代码标识符、报错原文、命令名、专有协议名与数学符号可自然保留原文，不必生硬强译）。";
 export const OUTPUT_STYLE_RULE = "3. 输出交付契约：遵循题目指定结构直接给出明确结论与完整交付物，确保最终结论与正文推导逐式一致；若复核增删条目或修订中间值，发稿前须重算全部汇总计数/合计并核对编号前缀、正负号与格式契约；零草稿残留（禁留“等等/再算一下”或自问自答）；审计排障仅报有确凿反例/触发路径/原文矛盾的真缺陷，合理标准条款明确排除不凑数；地道中文表达，杜绝直译腔与非专有英文普通词/动词混写。";
 export const LANG_RULE_LINE = THINKING_LANG_RULE;
@@ -2064,4 +2143,20 @@ export function apply(ctx, config) {
     },
     { global: true, prepend: true }
   );
+
+  // Declare dedicated client.js settings panel so host auto-form does not duplicate it.
+  if (typeof ctx.inject === "function") {
+    try {
+      ctx.inject(["settings"], (settingsCtx) => {
+        const settings = settingsCtx && settingsCtx.settings;
+        if (!settings || typeof settings.configure !== "function") return;
+        const configure = () => settings.configure({ auto: false }, ctx.fiber);
+        if (typeof settingsCtx.effect === "function") {
+          settingsCtx.effect(configure, "dsh-prompt-zh: dedicated settings panel");
+        } else {
+          configure();
+        }
+      });
+    } catch {}
+  }
 }

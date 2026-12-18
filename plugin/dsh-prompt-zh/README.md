@@ -21,10 +21,15 @@ DSH 系统提示词汉化与自定义提示词参考插件，兼容 DSH `0.2.2-r
 若复核增删条目或修订中间值，发稿前须重算全部汇总计数/合计并核对编号前缀、正负号与格式契约。
 ```
 
+## 设置入口（DSH Web UI 内联设置面板）
+
+内置 `client.js` 通过 `plugins.bundle.config` 槽位直接挂载到 **DSH 插件管理 → 本插件详情页**，提供两个独立开关（`系统自带提示词翻译` / `启用自定义提示词`）与多行 `自定义提示词正文` 文本框（含保存 / 清空 / 恢复默认），所有修改实时热更新，无需重启插件。
+
 ## 验证命令
 
 ```powershell
 node --check index.js
 node --check index-v5.js
-node --test --test-isolation=none test/prompt-zh.test.mjs
+node --check client.js
+node --test --test-isolation=none test/prompt-zh.test.mjs test/client.test.mjs
 ```
