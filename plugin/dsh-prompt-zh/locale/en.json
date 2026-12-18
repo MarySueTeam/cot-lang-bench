@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Prompt ZH · Built-in Prompt Translation & Custom Prompt",
-    "description": "Two independent hot-reloadable toggles: pure Chinese translation for built-in DSH prompts/contexts/skills, plus a verbatim multi-line custom prompt textarea."
+    "description": "Translate built-in DSH instructions into Chinese. Save an optional opening persona and closing rules independently. The opening is empty by default; the default closing rule asks for clear Chinese replies."
   }
 }

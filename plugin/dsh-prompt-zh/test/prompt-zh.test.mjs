@@ -368,13 +368,15 @@ for (const version of ['rc.1', 'rc.2']) test(version + " real upstream projectio
 
 // ── v2.1 Decoupled 3-Field Config & Astra 16-Case Regression Suite ──────────
 
-test("public build contains zero private persona or retired route strings", () => {
+test("public build exposes only the documented neutral default", () => {
   const src = readFileSync(new URL("../index.js", import.meta.url), "utf8");
-  for (const forbidden of ["猫娘", "DeepSeek公司", "不要吝啬token", "不要省钱", "background_browser", "cua-driver-mcp"]) {
-    assert.equal(src.includes(forbidden), false, "Unexpected forbidden string in public build: " + forbidden);
+  for (const forbidden of ["background_browser", "cua-driver-mcp"]) {
+    assert.equal(src.includes(forbidden), false, "Retired route: " + forbidden);
   }
   assert.equal(DEFAULT_CUSTOM_PROMPT, PUBLIC_DEFAULT_PROMPT);
-  assert.doesNotMatch(DEFAULT_CUSTOM_PROMPT, /严禁使用英文思维链/);
+  assert.equal(PUBLIC_DEFAULT_PROMPT, "请使用自然、清晰的中文回复。代码、命令、标识符及报错原文可保持原样。");
+  const sections = transformAssembly({ sections: [] }, {}).sections;
+  assert.deepEqual(sections.map(s => [s.name, s.text]), [[CUSTOM_SECTION_NAME, PUBLIC_DEFAULT_PROMPT]]);
 });
 
 test("v2.1 [1] four-quadrant T/C matrix matches strict decoupling contract", async () => {
@@ -399,7 +401,7 @@ test("v2.1 [1] four-quadrant T/C matrix matches strict decoupling contract", asy
   assert.equal(q10.sections[0].text, HARNESS_IDENTITY_ZH);
   assert.match(q10.sections[1].text, /查看文本文件请使用/);
   assert.equal(q10.contexts[0].text, '当前工作目录："/workspace"。');
-  assert.doesNotMatch(JSON.stringify(q10), /猫娘|严禁使用英文思维链/);
+  assert.doesNotMatch(JSON.stringify(q10), /严禁使用英文思维链/);
 
   // T=false, C=true -> original English preserved, exact 1 custom section appended at tail
   const q01 = transformAssembly(rawAssembly, { translateSystemPrompt: false, enableCustomPrompt: true, customPrompt: customText });
@@ -447,7 +449,7 @@ test("v2.1 [3] persona-prefix translates neutrally with model name & trailing li
       "严禁使用英文思维链 — user-provided literal line must not be stripped"
     ].join("\n")
   );
-  assert.doesNotMatch(out, /猫娘/);
+  assert.equal(out.split("\n").length, 3);
   assert.equal(out.includes(THINKING_LANG_RULE), false);
 });
 
@@ -670,11 +672,11 @@ test("v2.1 [14][15] repeated assemble idempotence & unload/remount cleanliness",
 
 test("v2.1 [16] offline fallback Config schema & mock host Schemastery textarea/volatile integration", () => {
   // Offline fallback works without @deepseek-ai/schemastery
-  assert.ok(Config && typeof Config === "object");
+  assert.equal(Config["~standard"].version, 1);
   const fallbackSchema = createConfigSchema(null, "默认提示");
   assert.equal(fallbackSchema["~standard"].version, 1);
   const vDefault = fallbackSchema["~standard"].validate({}).value;
-  assert.deepEqual(vDefault, { translateSystemPrompt: true, enableCustomPrompt: true, customPrompt: "默认提示" });
+  assert.deepEqual(vDefault, { translateSystemPrompt: true, enableCustomPrompt: true, customPrompt: "默认提示", personaPrompt: "", rulesPrompt: "默认提示" });
   const vEmpty = fallbackSchema["~standard"].validate({ enableCustomPrompt: true, customPrompt: "" }).value;
   assert.equal(vEmpty.customPrompt, "");
 
@@ -705,9 +707,39 @@ test("v2.1 [16] offline fallback Config schema & mock host Schemastery textarea/
   assert.equal(built.shape.customPrompt._meta.role, "textarea");
   assert.equal(built.shape.customPrompt._meta.defaultVal, "自定义默认");
   assert.equal(built.shape.customPrompt._meta.volatile, true);
+  for (const key of ["personaPrompt", "rulesPrompt"]) {
+    const field = built.shape[key]._meta;
+    assert.equal(field.kind, "string");
+    assert.equal(field.role, "textarea");
+    assert.equal(field.volatile, true);
+    assert.equal(field.defaultVal, undefined);
+  }
 
   // unwrapVolatile supports nested { get() } wrappers
   assert.equal(unwrapVolatile({ get: () => ({ get: () => "ok" }) }), "ok");
+});
+
+test("public schema: distinguish absent, empty, and legacy values after validation", async () => {
+  // Works both with the host Schemastery implementation and the offline schema.
+  const old = "Section A\r\n\r\nSection B";
+  for (const [input, persona, rules] of [
+    [{}, "", PUBLIC_DEFAULT_PROMPT],
+    [{ customPrompt: old }, "", old],
+    [{ customPrompt: "" }, "", ""],
+    [{ customPrompt: old, rulesPrompt: "" }, "", ""],
+    [{ customPrompt: old, personaPrompt: "Editor" }, "Editor", old],
+    [{ rulesPrompt: "Cite sources." }, "", "Cite sources."],
+  ]) {
+    const checked = await Config["~standard"].validate(input);
+    assert.equal(checked.issues, undefined);
+    const config = resolvePluginConfig(checked.value);
+    assert.equal(config.personaPrompt, persona);
+    assert.equal(config.rulesPrompt, rules);
+    const raw = { sections: [{ name: "deployment:persona-prefix", text: "Host", order: 0 }] };
+    const { sections } = transformAssembly(raw, checked.value);
+    assert.equal(sections[0].text, persona ? persona + "\nHost" : "Host");
+    assert.equal(sections[1]?.text ?? "", rules);
+  }
 });
 
 test("legacy exported pure helpers remain intact for backward compatibility", () => {
@@ -745,4 +777,106 @@ test("legacy exported pure helpers remain intact for backward compatibility", ()
   assert.equal(typeof SPARSE_EN_CHAR_THRESHOLD, "number");
   assert.equal(typeof SPARSE_EN_RATIO_THRESHOLD, "number");
   assert.equal(typeof DEFAULT_PLUGIN_CONFIG, "object");
+});
+
+test("RC3: the public default never overrides identity; opt-in persona and closing rules are independent", () => {
+  const prefix = { name: "deployment:persona-prefix", order: 0, text: "编程智能体，基于 {{model}} 模型运行。" };
+  const raw = { sections: [prefix, { name: "next", order: 1, text: "unchanged" }], variables: { model: "m1" } };
+  const v1 = transformAssembly(raw, {});
+  assert.equal(v1.sections[0], prefix);
+  assert.equal(v1.sections.at(-1).text, PUBLIC_DEFAULT_PROMPT);
+  const custom = { personaPrompt: "你是一名技术编辑。", rulesPrompt: "保留引用。" };
+  const edited = transformAssembly(v1, custom);
+  assert.equal(edited.sections[0].text, custom.personaPrompt + "\n" + prefix.text);
+  assert.equal(edited.sections.at(-1).text, custom.rulesPrompt);
+  assert.deepEqual(transformAssembly(edited, custom), edited);
+  assert.deepEqual(transformAssembly(v1, {}), v1);
+  assert.equal(raw.sections[0], prefix);
+  const cfg = { translateSystemPrompt: false, personaPrompt: "我的人设", rulesPrompt: "规则 {{literal}} $&" };
+  const v2 = transformAssembly(v1, cfg);
+  assert.equal(v2.sections[0].text, "我的人设\n" + prefix.text);
+  assert.equal(v2.sections.at(-1).text, cfg.rulesPrompt);
+  assert.equal(v2.sections.at(-1).interpolate, false);
+  assert.deepEqual(transformAssembly(v2, { enableCustomPrompt: false }), raw);
+  const literal = transformAssembly(raw, { personaPrompt: "{{user}} $1", rulesPrompt: "" });
+  const rendered = literal.sections[0].text.replace(/\{\{(\w+)\}\}/g, (_, key) => literal.variables[key]);
+  assert.equal(rendered, "{{user}} $1\n编程智能体，基于 m1 模型运行。");
+  assert.equal(literal.sections.length, 2);
+  assert.deepEqual(transformAssembly(literal, { personaPrompt: "{{user}} $1", rulesPrompt: "" }), literal);
+  assert.deepEqual(transformAssembly(literal, { enableCustomPrompt: false }), raw);
+});
+
+test("RC3: old customPrompt stays at the end, including multiline or explicitly empty text", () => {
+  for (const text of ["", "  ", "one\r\n\r\ntwo", "\n\ntrim?", PUBLIC_DEFAULT_PROMPT + "\n\nnotes"]) {
+    const cfg = resolvePluginConfig({ customPrompt: { get: () => text } });
+    assert.equal(cfg.personaPrompt, "");
+    assert.equal(cfg.rulesPrompt, text);
+    assert.equal(cfg.hasCustomPrompt, Boolean(text.trim()));
+    const disabledTail = resolvePluginConfig({ customPrompt: text, rulesPrompt: { get: () => "" } });
+    assert.equal(disabledTail.rulesPrompt, "");
+    assert.equal(disabledTail.hasCustomPrompt, false);
+  }
+  const onlyHead = transformAssembly({ sections: [{ name: "next", order: 40, text: "test" }] },
+    { personaPrompt: { get: () => "Technical editor" }, rulesPrompt: "" });
+  assert.equal(onlyHead.sections[0].text, "Technical editor");
+  assert.ok(onlyHead.sections[0].order < 40);
+  assert.equal(onlyHead.sections.length, 2);
+});
+
+test("RC3: preserve complete prompts and literal host sections; merge only one identity", () => {
+  const cfg = { personaPrompt: "Title {{literal}}", rulesPrompt: "" };
+  const host = { name: "harness:identity", order: -1000, text: "Host {{literal}}", interpolate: false };
+  const model = { name: "deployment:persona-prefix", order: 0, text: "Model {{model}}" };
+  const assembly = transformAssembly({ sections: [host, model] }, cfg);
+  assert.equal(assembly.sections[0].text, "Title {{literal}}\nHost {{literal}}");
+  assert.equal(assembly.sections[0].interpolate, false);
+  assert.equal(assembly.sections[1], model);
+  const complete = { sections: [{ ...host, complete: true }] };
+  assert.equal(transformAssembly(complete, cfg), complete);
+});
+
+test("RC3: withdraw registered text on disable without overwriting host sections", async () => {
+  const host = createFakeHost();
+  const registered = [];
+  const sp = { section: (s) => registered.push(s) };
+  host.ctx.get = (key) => key === "systemPrompt" ? sp : undefined;
+  const cfg = { enableCustomPrompt: true };
+  apply(host.ctx, cfg);
+  const run = () => host.runAssemble({ sections: registered.map(s => ({ ...s, text: typeof s.text === "function" ? s.text() : s.text })) });
+  assert.ok((await run()).sections.some(s => s.name === CUSTOM_SECTION_NAME && s.text));
+  cfg.enableCustomPrompt = false;
+  const out = await run();
+  assert.equal(out.sections.find(s => s.name === CUSTOM_SECTION_NAME)?.text, "");
+  assert.ok(out.sections.every(s => s.text === ""));
+  host.disposeAll();
+});
+
+test("RC3: translate subagent limits, Timeline, delivery, CUA and SDK prose without changing APIs", () => {
+  const en = upstream.delegation.replace("run. When", "run. The concurrency limit of all the subagents is 17. When");
+  assert.match(translateSectionText(en), /并发.*17/);
+  assert.doesNotMatch(translateSectionText(en), /The concurrency|When only waiting|final diff/);
+  assert.match(translateSectionText("## Task planning with Timeline"), /任务/);
+  assert.match(translateSectionText("## Shared task planning\nThe manager owns the shared Timeline tree. At milestones, blockers, and completion, report the assigned tree/task IDs, verified results, and remaining work to your parent through normal agent messages. Ask for missing IDs at the first checkpoint. Follow the latest assignment and pause/continue requests at safe checkpoints. Send discussion findings to your parent for a saved reply. Pass the same references if you delegate further."), /共享任务规划/);
+  assert.match(translateSectionText("Maximum click holdMs: 5000 ms."), /最大.*5000/);
+  assert.match(translateSectionText("Outside commands, configuration expressions, and code blocks, link every mention of an existing file, including repeats and tables, to its absolute path; append #L24 or #L24-L30 to the target for known lines."), /绝对路径/);
+  const sdk = "```ts\ninterface ToolArgsMap {\n  /** Read the current session goal, including the id and revision that update_goal requires. */\n  get_goal: {};\n  /** Keep unknown */\n}\n```";
+  const zh = transformAssembly({ sections: [{ name: "tools:sdk", text: sdk }] }, { enableCustomPrompt: false }).sections[0].text;
+  assert.match(zh, /当前会话目标/);
+  assert.ok(zh.endsWith("get_goal: {};\n  /** Keep unknown */\n}\n```"));
+  assert.equal(translateSectionText(sdk), sdk);
+});
+
+test("RC3: every glossary pair preserves documentation boundaries, identifiers and numbers", async () => {
+  const { CUA_LINES, SDK_DOCS } = await import("../rc3-glossary.js");
+  for (const [en, zh] of [...CUA_LINES, ...SDK_DOCS]) {
+    assert.match(zh, /[\u4e00-\u9fff]/, en);
+    assert.doesNotMatch(zh, /\*\/|[\r\n]/, en);
+    for (const token of en.match(/`[^`]+`|\b\d+\b|\b\w+_\w+\b|\b\w+[a-z][A-Z]\w+\b/g) ?? []) {
+      assert.ok(zh.includes(token), token + " missing in " + zh);
+    }
+    if (en.startsWith("- ") && en.includes(" -> ")) assert.ok(zh.startsWith(en.split(" — ")[0]));
+  }
+  const render = values => ["```ts", "interface ToolArgsMap {", ...Array.from(values, (s,i) => `  /** ${s} */\n  tool${i}: {};`), "}", "```"].join("\n");
+  assert.equal(translateSectionText(render(SDK_DOCS.keys()), "tools:sdk"), render(SDK_DOCS.values()));
+  assert.equal(translateSectionText([...CUA_LINES.keys()].join("\n"), "computer-use:dsh-cua"), [...CUA_LINES.values()].join("\n"));
 });

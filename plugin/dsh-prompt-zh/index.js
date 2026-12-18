@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { CUA_LINES, SDK_DOCS } from "./rc3-glossary.js";
+
 export const name = "dsh-prompt-zh";
 
 const PLAN_MODE_ZH = "当前处于规划模式（plan mode）。在用户通过 exit_plan_mode 批准方案或主动切换会话模式之前，必须始终保持在规划模式。用户用祈使句要求“实现/修改某功能”时，意思是制定实现方案，而非直接动手执行。用户在对话中的口头同意（包括回答你提出的问题并确认某个选项）不构成方案批准，也不会结束规划模式；请将确认后的决定纳入方案，并通过 exit_plan_mode 提交。\n\n先勘察再规划。仅使用不修改状态的读取、搜索、静态分析和检查工具，使方案建立在真实代码库之上。严禁编辑或写入文件、修改配置、运行会改写受跟踪文件的格式化或代码生成工具、提交代码或以其他方式实际执行方案。优先复用现有函数与模式，避免引入多余的新机制。\n\n为保持请求缓存（Prompt Cache）稳定，不同模式下的工具列表保持不变。规划模式的上述规则优先于后续任何建议使用写入/修改类工具的描述或指引（保留这些工具仅为了维持工具列表不变）。规划阶段不要使用 todo_write 跟踪进度：todo_write 用于方案获批后的执行阶段，而规划方案本身应通过 exit_plan_mode 提交。\n\n能通过查阅代码确认的事实请自行查明。仅当涉及需要用户拍板的取舍，或存在查阅代码也无法消解的实质性歧义时，才使用 ask_user_question。凡是能自己查清代码位置或现有逻辑的问题，不要反问用户。\n\n方案必须具备完备的决策细节：明确目标与验收标准；按子系统组织实现改动；列明公开 API、数据结构（Schema）与数据流变更；覆盖边界情况、故障模式、测试方案、验收条件及显式假设。篇幅应简洁易审阅，同时细节足以让另一位工程师无需再做设计决策即可直接实现。\n\n方案就绪后，调用 exit_plan_mode 提交以 # 标题 开头的完整 Markdown 方案，并将 exit_plan_mode 作为该轮回复中唯一且最后一次工具调用：它会向用户展示方案以供审批，获批后的下一步才能开始执行。不要将最终方案直接贴在普通文本回复中，也不要在正文或 ask_user_question 里询问“是否可以开始执行”。若审批被驳回，请吸收反馈修改后再次提交；若审批通道不可用或被中止，请保持在规划模式并请用户手动切换模式，不得擅自开始实现。";
@@ -277,7 +279,9 @@ EXACT_REPLACEMENTS.push(["Use the grep tool — not shell grep or rg — to sear
 export const HARNESS_IDENTITY_ZH = "你是由 DeepSeek Harness 驱动的智能体。";
 export const CUSTOM_SECTION_NAME = "dsh-prompt-zh:custom";
 export const LEGACY_LANG_SECTION_NAME = "dsh-prompt-zh:language";
-const OWNED_SECTION_NAMES = new Set([CUSTOM_SECTION_NAME, LEGACY_LANG_SECTION_NAME]);
+const PERSONA_SECTION_NAME = "dsh-prompt-zh:persona";
+const OWNED_SECTION_NAMES = new Set([CUSTOM_SECTION_NAME, LEGACY_LANG_SECTION_NAME, PERSONA_SECTION_NAME]);
+const IDENTITY_SECTIONS = new Set(["harness:identity", "deployment:persona-prefix"]);
 
 export const PUBLIC_DEFAULT_PROMPT = "请使用自然、清晰的中文回复。代码、命令、标识符及报错原文可保持原样。";
 export const DEFAULT_CUSTOM_PROMPT = PUBLIC_DEFAULT_PROMPT;
@@ -443,14 +447,14 @@ export function resolvePluginConfig(rawConfig, defaultPrompt = DEFAULT_CUSTOM_PR
       : typeof defaultPrompt === "string"
         ? defaultPrompt
         : "";
-  const hasCustomPrompt = enableCustomPrompt && customPrompt.trim().length > 0;
+  // Legacy customPrompt was always a tail. Do not infer a persona from user text.
+  const persona = unwrapVolatile(src.personaPrompt);
+  const rules = unwrapVolatile(src.rulesPrompt);
+  const personaPrompt = typeof persona === "string" ? persona : "";
+  const rulesPrompt = typeof rules === "string" ? rules : customPrompt;
+  const hasCustomPrompt = enableCustomPrompt && Boolean(personaPrompt.trim() || rulesPrompt.trim());
 
-  return {
-    translateSystemPrompt,
-    enableCustomPrompt,
-    customPrompt,
-    hasCustomPrompt
-  };
+  return { translateSystemPrompt, enableCustomPrompt, customPrompt, personaPrompt, rulesPrompt, hasCustomPrompt };
 }
 
 export function createConfigSchema(schema, defaultPrompt = DEFAULT_CUSTOM_PROMPT) {
@@ -466,7 +470,9 @@ export function createConfigSchema(schema, defaultPrompt = DEFAULT_CUSTOM_PROMPT
             value: {
               translateSystemPrompt: resolved.translateSystemPrompt,
               enableCustomPrompt: resolved.enableCustomPrompt,
-              customPrompt: resolved.customPrompt
+              customPrompt: resolved.customPrompt,
+              personaPrompt: resolved.personaPrompt,
+              rulesPrompt: resolved.rulesPrompt
             }
           };
         }
@@ -474,8 +480,10 @@ export function createConfigSchema(schema, defaultPrompt = DEFAULT_CUSTOM_PROMPT
     };
   }
   const vol = (field) => (typeof field.volatile === "function" ? field.volatile() : field);
-  const strBase = schema.string();
-  const textareaField = typeof strBase.role === "function" ? strBase.role("textarea") : strBase;
+  const textarea = () => {
+    const field = schema.string();
+    return typeof field.role === "function" ? field.role("textarea") : field;
+  };
   return schema.object({
     translateSystemPrompt: vol(
       schema
@@ -487,12 +495,14 @@ export function createConfigSchema(schema, defaultPrompt = DEFAULT_CUSTOM_PROMPT
       schema
         .boolean()
         .default(true)
-        .description("启用自定义提示词（原样追加至系统提示词末端；关闭后完全移除，留空正文等同关闭）")
+        .description("启用首段人设和末尾规则；关闭不清除已保存内容")
     ),
+    personaPrompt: vol(textarea().description("首段人设：放在原模型身份之前，留空仅保留宿主身份")),
+    rulesPrompt: vol(textarea().description("末尾规则：可独立清空，不影响首段人设")),
     customPrompt: vol(
-      textareaField
+      textarea()
         .default(fallbackPrompt)
-        .description("自定义提示词正文（多行纯文本，不经过翻译器，清空即不追加）")
+        .description("兼容旧版自定义正文。仅在未设置末尾规则时使用，不会从中提取人设。")
     )
   });
 }
@@ -1391,7 +1401,29 @@ export function shouldInjectTimeContextLangRule(modelFamily, context) {
   return false;
 }
 
-export function translateSectionText(text) {
+const RC3_PROSE = [
+  ["## Shared task planning\nThe manager owns the shared Timeline tree. At milestones, blockers, and completion, report the assigned tree/task IDs, verified results, and remaining work to your parent through normal agent messages. Ask for missing IDs at the first checkpoint. Follow the latest assignment and pause/continue requests at safe checkpoints. Send discussion findings to your parent for a saved reply. Pass the same references if you delegate further.", "## 共享任务规划\n共享的 Timeline 任务树由负责人维护。每到重要节点、遇到阻碍或完成任务时，通过常规智能体消息向父智能体报告分配的任务树和任务 ID、已核验的结果以及剩余工作。首次汇报时询问缺失的 ID。在安全的检查点执行最新分工及暂停或继续的要求。将讨论结论发给父智能体，由它保存回复。若继续委派，请一并传递相同的引用信息。"],
+  ["## Task planning with Timeline", "## 用 Timeline 规划任务"],
+  ["Before substantive multi-step work, reuse the goal's tree or start one with timeline_tree. Group work by deliverable and split large steps into checkable child tasks. Use timeline_tasks at meaningful checkpoints to update leaves and revise the tree as scope changes. Preserve completed work.", "开始有实质内容的多步工作前，复用当前目标的任务树，或用 `timeline_tree` 新建。按交付物分组，把大步骤拆成可检查的子任务。在重要节点用 `timeline_tasks` 更新叶任务，范围有变化时调整任务树，保留已完成的工作。"],
+  ["Before a final answer on planned work, save progress and call timeline_pull for that goal. Continue eligible work in scope and repeat the check. Recheck blocked dependencies once and record remaining blockers. Resume paused work only at the user's request.", "对已规划的工作给出最终答复前，先保存进度，并为该目标调用 `timeline_pull`。继续处理范围内可推进的工作，之后再次检查。对受阻依赖复查一次，记录仍未解除的阻碍。仅在用户要求时恢复暂停的工作。"],
+  ["Own the shared tree. Save tasks before delegating. Include \"Timeline: tree=<id>; tasks=<ids>\", scope, and completion criteria in assignments and reassignments. Relay relevant discussions and pause/continue requests. Save worker progress and blockers, verify results before marking tasks done, and save shared replies yourself. Save progress and yield when waiting for workers.", "由你负责维护共享任务树。先保存任务再委派。委派或改派时须写明 \"Timeline: tree=<id>; tasks=<ids>\"、范围和完成标准。转达相关讨论与暂停或继续的要求。保存执行者的进度和阻碍，核验结果后才能标记完成；共享回复由你亲自保存。等待执行者时先保存进度，再交还控制权。"],
+  ["Interval reports run independently when enabled. Keep replies focused on the user's work.", "启用定期报告后，报告会独立运行。回复应聚焦用户的工作。"],
+  ["Prefer showing the primary results within your final response alongside a brief explanation.", "优先在最终回复正文中直接展示主要结果，并附简短说明。"],
+  ["Use ![Description](</absolute/path/to/image.png>) when an image supports an explanation or comparison.", "需要图片辅助解释或比较时，使用 ![描述](</absolute/path/to/image.png>)。"],
+  ["Use [Description](</absolute/path/to/image.png>) when referring to an image or listing files.", "引用图片或列出文件时，使用 [描述](</absolute/path/to/image.png>)。"],
+  ["Enclose Markdown file destinations in angle brackets, especially paths containing spaces.", "Markdown 文件链接的目标路径要用尖括号包裹，尤其是含空格的路径。"],
+  ["Do not call present just to list edited source files, or run commands to check whether a diff view will appear.", "不要仅为罗列改过的源文件而调用 `present`，也不要运行命令来检查是否会出现差异视图。"],
+  ["Use present to publish complete deliverables, including images, Office documents, spreadsheets, and slide decks, when separate access helps the user.", "若单独打开文件对用户有帮助，请用 `present` 发布完整交付物，包括图片、Office 文档、电子表格和演示文稿。"],
+  ["Hosts that support file cards can show the presented file with preview and open actions.", "支持文件卡片的宿主可显示已发布文件，并提供预览和打开操作。"],
+  ["Avoid repeating results already shown inline unless the separate card adds useful access.", "除非单独的卡片能让用户更方便地访问结果，否则不要重复展示正文已有的内容。"],
+  ["Outside commands, configuration expressions, and code blocks, link every mention of an existing file, including repeats and tables, to its absolute path; append #L24 or #L24-L30 to the target for known lines.", "除命令、配置表达式和代码块外，每次提到已有文件都要链接到其绝对路径，包括重复提及和表格中的文件；已知行号时在链接目标末尾加上 #L24 或 #L24-L30。"],
+  ["Use the filename or a clear alias as the label, adding only enough parent directories to distinguish files; keep full paths out of labels.", "链接文字用文件名或清晰别名，必要时只加足够区分同名文件的上级目录，不显示完整路径。"],
+  ["Default to the name alone; when precise locations matter, append :24 or :24–30, with no # or L in the line suffix.", "默认只显示名称；需要精确位置时，在链接文字后加 :24 或 :24–30，行号前不写 # 或 L。"],
+  ["Inside the program:\n\n- Call tools as `await tools.name(args)` — quoted access for exotic names: `tools[\"my-tool\"](args)`. Every call resolves to its declared value, which may be an Image. Tool arguments must be lossless JSON.\n- A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.\n- Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Show selected values and images with `inspect(...values)`; every other intermediate result stays out of the conversation, so extract just what you need.\n- Inspecting a tool result directly shows the text that tool call returns; for example, `inspect(await tools.read({ file_path: 'README.md' }))` prints its line-numbered content.\n\nProgram-only SDK bindings:", "程序内调用约定：\n\n- 用 `await tools.name(args)` 调用工具；名称特殊时使用 `tools[\"my-tool\"](args)`。返回值符合声明的类型，可能是 Image。参数必须能用 JSON 无损表示。\n- 工具调用失败时抛出 `ToolCallError`，其中 `toolName` 是失败的工具名，`message` 是可读的错误说明；用 `try/catch` 处理后继续。\n- 互相独立的只读调用可以用 `Promise.all` 并行发起（安全调用并发执行，写操作按提交顺序逐个执行）。有依赖的调用请用 `await` 依次执行。\n- 用 `inspect(...values)` 展示选定的值和图片。其余中间结果不会进入对话，请只提取所需内容。\n- 将工具返回值直接传给 `inspect` 会显示该工具的文本输出，例如 `inspect(await tools.read({ file_path: 'README.md' }))` 会显示带行号的内容。\n\n仅限程序内调用的 SDK 类型声明："],
+  ["The subagent delegation tools are no longer available. Their instructions no longer apply.", "子代理委派工具已不可用，相关说明不再适用。"],
+];
+
+export function translateSectionText(text, name) {
   if (typeof text !== "string" || !text) return text;
   if (text === "You are an AI agent powered by DeepSeek Harness.") {
     return HARNESS_IDENTITY_ZH;
@@ -1408,10 +1440,24 @@ export function translateSectionText(text) {
       ].join("\n");
     }
   }
-  let out = text.replace(
-    /Start independent delegations with ((?:`[^`]+`)(?: or `[^`]+`)*) together in one assistant message and continue useful work while they run\. When only waiting for their results remains, end your turn instead of sleeping or polling; the next result starts a new turn\. Collect the subagent results required to complete the task before giving the user a final answer\.\n\nBash, formatters, code generators, and scripts can overwrite concurrent edits without conflict detection; coordinate their changes explicitly\. The agent integrating the work must review the final diff and run relevant tests\./g,
-    (_, names) => `独立子任务请在同一条助手消息中使用 ${names.replaceAll(" or ", " 或 ")} 一起启动，并在其运行期间继续推进其他有用工作。若只剩等待结果，请结束当前轮次，不要 sleep 或轮询；下一个结果会开启新轮次。向用户给出最终回复前，必须收齐完成任务所需的子智能体结果。\n\nBash、格式化工具、代码生成器和脚本可能覆盖并发修改且无法检测冲突，请显式协调这些修改。负责整合工作的智能体必须审阅最终 diff 并运行相关测试。`
+  if (name === "computer-use:dsh-cua" || CUA_LINES.has(text)) {
+    return text.split("\n").map(line => CUA_LINES.get(line) ?? line).join("\n");
+  }
+  // Never run prose replacements inside generated TypeScript declarations.
+  const fence = name === "tools:sdk" ? text.indexOf("```ts\n") : -1;
+  const prose = fence < 0 ? text : text.slice(0, fence);
+  const sdk = fence < 0 ? "" : text.slice(fence).replace(
+    /^( *)\/\*\* (.+?) \*\/$/gm,
+    (original, indent, comment) => SDK_DOCS.has(comment)
+      ? `${indent}/** ${SDK_DOCS.get(comment)} */` : original
   );
+  // RC3 may arrive with only the opening sentence translated by an older renderer.
+  let out = prose.replace(
+    /(?:Start independent delegations with ((?:`[^`]+`)(?: or `[^`]+`)*) together in one assistant message and continue useful work while they run\.)?(?: The concurrency limit of all the subagents is (\d+)\.)? When only waiting for their results remains, end your turn instead of sleeping or polling; the next result starts a new turn\. Collect the subagent results required to complete the task before giving the user a final answer\.\n\nBash, formatters, code generators, and scripts can overwrite concurrent edits without conflict detection; coordinate their changes explicitly\. The agent integrating the work must review the final diff and run relevant tests\./g,
+    (_, names, limit) => (names ? `独立子任务请在同一条助手消息中使用 ${names.replaceAll(" or ", " 或 ")} 一起启动，并在其运行期间继续推进其他有用工作。` : "") + `${limit ? `所有子代理合计的并发上限为 ${limit}。` : ""}若只剩等待结果，请结束当前轮次，不要休眠或轮询；下一个结果会开启新轮次。向用户给出最终回复前，必须收齐完成任务所需的子智能体结果。\n\nBash、格式化工具、代码生成器和脚本可能覆盖并发修改且无法检测冲突，请显式协调这些修改。负责整合工作的智能体必须审阅最终 diff 并运行相关测试。`
+  );
+  out = out.replace(/For Timeline task-tree content only, write titles, descriptions, progress notes, results, and discussion replies in ([^\n.]+)\. Follow the user's language instructions for all other work and conversation\./g,
+    "仅限 Timeline 任务树内容：标题、描述、进度说明、结果和讨论回复使用$1书写。其他工作和对话遵循用户的语言要求。");
   for (const [en, zh] of EXACT_REPLACEMENTS) {
     if (out.includes(en)) {
       out = out.replace(en, zh);
@@ -1421,7 +1467,10 @@ export function translateSectionText(text) {
     /## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource with one of these names as the server argument: (\[[^\]]+\])\./g,
     "## MCP 资源服务器\n\n调用 `list_mcp_resources`、`list_mcp_resource_templates` 或 `read_mcp_resource` 时，请将 `server` 参数设为以下名称之一：$1。"
   );
-  return out;
+  for (const [en, zh] of RC3_PROSE) {
+    if (out.includes(en)) out = out.replace(en, () => zh);
+  }
+  return out + sdk;
 }
 
 export function translateContextText(text) {
@@ -1689,6 +1738,12 @@ export function patchRuntimeContextOn(agent, getConfig, mountToken) {
   }
 }
 
+const RC3_SKILL_LINES = new Map([
+  ["- `computer-use`: MUST read and follow this entire skill before any cua tool call, including capability queries, accessibility reads, screenshots, app/window operations, and input actions. Defines rules for minimizing disruption, handling failures, obtaining user approval, and protecting privacy. If this skill cannot be read, stop before using cua.", "- `computer-use`: 在调用任何 cua 工具之前，必须完整阅读并遵循本技能，包括查询能力、读取无障碍树、截图、操作应用或窗口以及输入操作。它规定了如何减少干扰、处理失败、获得用户批准和保护隐私。如果无法读取本技能，必须停止，不能使用 cua。"],
+  ["- `dsh-upgrade-plugin`: Use when installed DSH plugins stopped loading after a DSH upgrade, or when asked to find, fix, re-enable, upgrade, or check compatibility of profile plugins against the running DSH version.", "- `dsh-upgrade-plugin`: DSH 升级后已安装插件无法加载，或用户要求查找、修复、重新启用、升级当前配置里的插件，或检查它们与运行中 DSH 版本的兼容性时使用。"],
+  ["- `inspector-trace`: Discover, save, and analyze local DSH Inspector CPU captures. Use for recent Host stalls, Inspector traces, .cpuprofile files, flame charts, or trace-backed performance investigations; not for Session-log replay.", "- `inspector-trace`: 查找、保存和分析本机 DSH Inspector 的 CPU 采样。用于近期宿主卡顿、Inspector 跟踪记录、.cpuprofile 文件、火焰图或基于采样的性能排查；不用于会话日志回放。"],
+]);
+
 const SKILL_DESC_ZH = {
   "dsh-doc": "当任务需要了解 DeepSeek Harness（DSH）本身的事实（如当前安装版本的功能、设置、插件、智能体预设、工具或 Cordis API 如何工作），或用户要求设计、审查、构建、安装、启用、调试 DSH 插件、组合包、MCP 连接、智能体预设、插件图标与详情页、工具定义或技能，以及将插件或 Profile 升级到新版 DSH 时加载。加载本技能不授予修改文件或 Profile 的权限。",
   "agent-experience": "编写或修改面向模型的工具定义（名称、描述、参数 Schema 或系统提示词段落），或设计技能、上下文加载与多步工作流时使用，以提升信息可发现性与上下文效率。",
@@ -1840,6 +1895,7 @@ function translateMessageText(text, kind, { injectTimeContextRule, injectWashout
 A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the \`skill\` tool again for that skill.`,
         `若用户点名某个技能，或当前任务明显匹配某项技能的描述，请在执行任务动作前先用精确技能名调用 \`skill\` 工具加载完整说明（本目录仅含摘要，未加载前请勿凭空推断）；若对话中已直接出现该技能的 \`<skill_content>\` 块，则无需重复加载。`
       );
+    out = out.split("\n").map(line => RC3_SKILL_LINES.get(line) ?? line).join("\n");
     for (const [skillName, zhDesc] of Object.entries(SKILL_DESC_ZH)) {
       const prefix = `- \`${skillName}\`: `;
       const idx = out.indexOf(prefix);
@@ -1975,41 +2031,72 @@ export function translatePreStepMessage(msg, options = {}) {
   return changed ? { ...msg, content: newContent } : msg;
 }
 
+// Retain the unmodified source only while a transformed identity is live. This
+// also makes a second pass over the same presentation safe after a config edit.
+const originalIdentities = new WeakMap();
+
 export function transformAssembly(res, config, defaultPrompt = DEFAULT_CUSTOM_PROMPT) {
   if (!res || typeof res !== "object") return res;
   const cfg = resolvePluginConfig(config, defaultPrompt);
   let out = res;
+  if (Array.isArray(res.sections) && !res.sections.some(s => s?.complete)) {
+    const sections = [];
+    const persona = cfg.enableCustomPrompt && cfg.personaPrompt.trim() ? cfg.personaPrompt : "";
+    const rules = cfg.enableCustomPrompt && cfg.rulesPrompt.trim() ? cfg.rulesPrompt : "";
+    let identity = -1;
+    let headSlot, tailSlot;
+    for (const input of res.sections) {
+      const original = originalIdentities.get(input);
+      const sec = original?.host ?? input;
+      if (original?.injected && res.variables === original.injected) {
+        out = { ...out, variables: original.variables };
+      }
+      if (sec?.retire) { sections.push(sec); continue; }
+      if (OWNED_SECTION_NAMES.has(sec?.name)) {
+        // Only an empty provider slot represents the live registry. Ignore
+        // stale, nonempty output from earlier assembly passes.
+        if (sec.text !== "") continue;
+        if (sec.name === PERSONA_SECTION_NAME) headSlot = sec;
+        if (sec.name === CUSTOM_SECTION_NAME) tailSlot = sec;
+        continue;
+      }
+      if (identity === -1 && IDENTITY_SECTIONS.has(sec?.name) && typeof sec.text === "string" && sec.text.trim()) identity = sections.length;
+      const text = cfg.translateSystemPrompt ? translateSectionText(sec?.text, sec?.name) : sec?.text;
+      sections.push(text === sec?.text ? sec : { ...sec, text });
+    }
 
-  if (Array.isArray(res.sections)) {
-    const hasOwned = res.sections.some((sec) => OWNED_SECTION_NAMES.has(sec?.name));
-    if (cfg.translateSystemPrompt || cfg.hasCustomPrompt || hasOwned) {
-      const nextSections = [];
-      for (const sec of res.sections) {
-        if (OWNED_SECTION_NAMES.has(sec?.name)) continue;
-        if (!cfg.translateSystemPrompt || !sec || typeof sec.text !== "string") {
-          nextSections.push(sec);
-          continue;
-        }
-        const translatedText = translateSectionText(sec.text);
-        nextSections.push(
-          translatedText === sec.text ? sec : { ...sec, text: translatedText }
-        );
+    if (persona && identity >= 0) {
+      const host = sections[identity];
+      let prefix = persona;
+      const variables = out.variables;
+      // Harness expands {{model}} AFTER the waterfall, in one pass. A literal
+      // user template must not be parsed as another host variable.
+      if (host.interpolate !== false && persona.includes("{{")) {
+        let key = "dsh_prompt_zh_persona";
+        while (Object.hasOwn(variables ?? {}, key)) key += "_";
+        out = { ...out, variables: { ...variables, [key]: persona } };
+        prefix = `{{${key}}}`;
       }
-      if (cfg.hasCustomPrompt) {
-        nextSections.push({
-          name: CUSTOM_SECTION_NAME,
-          order: Number.MAX_SAFE_INTEGER,
-          text: cfg.customPrompt
-        });
-      }
-      out = { ...out, sections: nextSections };
+      const merged = { ...host, text: prefix + "\n" + host.text };
+      originalIdentities.set(merged, { host, variables, injected: out.variables !== variables ? out.variables : null });
+      sections[identity] = merged;
+    }
+    if (headSlot || (persona && identity < 0)) {
+      const slot = { ...headSlot, name: PERSONA_SECTION_NAME, order: -1001, interpolate: false,
+        text: identity < 0 ? persona : "" };
+      if (slot.text) sections.unshift(slot);
+      else sections.push(slot);
+    }
+    if (rules || tailSlot) sections.push({ ...tailSlot, name: CUSTOM_SECTION_NAME,
+      order: Number.MAX_SAFE_INTEGER, interpolate: false, text: rules });
+    if (sections.length !== res.sections.length || sections.some((s, i) => s !== res.sections[i])) {
+      out = { ...out, sections };
     }
   }
 
   if (cfg.translateSystemPrompt && Array.isArray(res.contexts)) {
     out = { ...out, contexts: translateContextsArray(res.contexts) };
   }
-
   return out;
 }
 
@@ -2021,6 +2108,15 @@ export function apply(ctx, config) {
   let mountActive = true;
 
   const readConfig = () => resolvePluginConfig(config, DEFAULT_CUSTOM_PROMPT);
+
+  // Empty registered slots let RC3 withdraw earlier text on hot-disable. Merely
+  // omitting a section from the presentation keeps its last committed value.
+  const registry = ctx.get?.("systemPrompt") ?? ctx.systemPrompt;
+  if (typeof registry?.section === "function") {
+    for (const [name, order] of [[PERSONA_SECTION_NAME, -1001], [CUSTOM_SECTION_NAME, Number.MAX_SAFE_INTEGER]]) {
+      registry.section({ name, order, text: "", interpolate: false });
+    }
+  }
 
   const detachPreStepOnAgent = (agent) => {
     if (!agent || typeof agent !== "object") return;

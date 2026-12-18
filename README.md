@@ -204,9 +204,13 @@ Across **370 controlled runs** spanning three pre-registered / SHA-256-locked ph
 
 ---
 
-## 五、从三期与五期实证反哺工程：`dsh-prompt-zh` v2.0.0（含 v5 密度门控升级）
+## 五、从三期与五期实证反哺工程：`dsh-prompt-zh`
 
-本仓库 [plugin/dsh-prompt-zh/](plugin/dsh-prompt-zh/) 已完整落地三期与五期全部实证结论，并通过对照真实 DSH `0.2.2-rc.5` / `0.2.3-alpha.4+` 宿主协议的逐行核验（**38/38 单测与真实宿主契约测试 100% PASS**）：
+**当前公开版**：[中文使用说明](plugin/dsh-prompt-zh/README.md) · [English guide](plugin/dsh-prompt-zh/README.en.md)。支持 RC3 内置提示汉化、可选首段人设和独立末尾规则，默认不添加人设或动态思考提醒。下方记录的是历史实验实现。
+
+### v2.0.0（含 v5 密度门控升级，历史记录）
+
+当时的插件版本完整落地三期与五期全部实证结论，并通过对照真实 DSH `0.2.2-rc.5` / `0.2.3-alpha.4+` 宿主协议的逐行核验（**38/38 单测与真实宿主契约测试 100% PASS**）：
 
 1. **静态提示词升级为 `C6_SOTA_v2` + v5 反 Q2 重算护栏**：恢复 `严禁使用英文思维链` 硬锁与符号/标识符显式放行，替换为进展门控有界证伪与 SOTA 输出交付契约；依据 v5 Q2/Q4 原迹解剖，在 `dsh-prompt-zh:language` 尾段增补「复核增删条目或修订中间值后须重算全部汇总计数/合计并核对编号前缀、正负号与格式契约」条款（且不禁止代码草稿）；静态 `system` 跨模型、跨步数逐字节恒定。
 2. **真实宿主 O(1) 步级聚合 `sparse_en_150` 检测（`detectEnglishToolWashout` / `extractLatestStepToolOutputs`）**：
@@ -248,7 +252,7 @@ cot-lang-bench/
 │   ├── prompts_v5.json                        # 五期 64 行 v2.2 严格单因子对称 4 条件提示词套件
 │   └── prime_anchor_minimax_zh_strong.json    # 二期 ZH-Prime 原生中文热身锚点
 ├── plugin/
-│   └── dsh-prompt-zh/                         # 实证反哺的 DSH 中文插件（C6_SOTA_v2 + 步级 sparse_en_150 + v5 MiniMax 密度门控与反 Q2 护栏 + 38 项单测）
+│   └── dsh-prompt-zh/                         # DSH 中文插件：内置提示汉化、首段人设、末尾规则与测试
 ├── runner/
 │   ├── run_bench_v1.py / run_bench_v2.py      # 一/二期批跑与双盲打包脚本
 │   ├── run_bench_v3.py                        # 三期 SSE 流式 + 全迹白盒 logprobs + 缓存保活并发调度器（仅读标准环境变量）
@@ -301,12 +305,13 @@ python analysis/stats_v5.py data/v5/formal_v5_deepseek_64k_runs.jsonl data/v5/fo
 python scripts/generate_charts.py
 python scripts/generate_charts_v3.py
 
-# 5) 运行三期/五期引擎自检、v5 零费用调度检查与 dsh-prompt-zh 全部 38 项单测与真实宿主契约测试（Node 20+）
+# 5) 运行三期/五期引擎自检、v5 零费用调度检查与插件测试（插件测试使用 Node.js 24）
 python runner/metrics_v3.py --self-test
 python runner/run_harness_v3.py --self-test
 python runner/run_v5.py --self-test
 python runner/run_v5.py --dry-run
-node --test --test-isolation=none plugin/dsh-prompt-zh/test/prompt-zh.test.mjs
+npm --prefix plugin/dsh-prompt-zh run check
+npm --prefix plugin/dsh-prompt-zh test
 
 # 6) 运行全仓零容忍隐私与安全自检（应输出 0 告警）
 python scripts/privacy_audit.py

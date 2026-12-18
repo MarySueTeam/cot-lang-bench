@@ -8,6 +8,8 @@
   const DEFAULT_CUSTOM_PROMPT = "请使用自然、清晰的中文回复。代码、命令、标识符及报错原文可保持原样。";
 
   const DEFAULTS = Object.freeze({
+    personaPrompt: '',
+    rulesPrompt: DEFAULT_CUSTOM_PROMPT,
     translateSystemPrompt: true,
     enableCustomPrompt: true,
     customPrompt: DEFAULT_CUSTOM_PROMPT,
@@ -16,12 +18,12 @@
   const DICTIONARIES = {
     zh: {
       title: '系统提示词汉化与自定义提示词',
-      subtitle: '两层完全解耦、支持热更新：可分别控制“系统自带提示词翻译”与“自定义提示词正文”，后台不会暗中追加任何隐藏中文思维链锚点。',
+      subtitle: '两处分别保存，清空或恢复默认后也要点「保存」。下次组装提示词时生效；请新建会话查看首段。',
       loading: '正在读取配置…',
       unavailable: '此连接无法读取宿主设置。',
       readonlyBanner: '当前连接只能查看设置，不能修改。',
       saving: '保存中…',
-      saved: '已保存（对新会话或下次提示词组装生效）',
+      saved: '已保存',
       error: '保存失败，请稍后重试。',
       on: '已开启',
       off: '已关闭',
@@ -35,23 +37,25 @@
       translateLabel: '系统自带提示词翻译',
       translateHint: '仅将 DSH 原生英文系统提示词、规划模式、运行时上下文与技能摘要等义汉化；不附加人设或思考语言锁。',
       customToggleLabel: '启用自定义提示词',
-      customToggleHint: '关闭后完全移除末端自定义段（适合写代码或推数学时放开默认英文思维链）。',
-      promptTitle: '自定义提示词正文',
-      promptHint: '原样追加到系统提示词末端，不经过翻译器或正则过滤。清空并保存即等同关闭，绝不偷偷回填旧锁。',
-      promptPlaceholder: '输入任意自定义提示词（例如人设、中文思考要求或输出规范）；留空则不追加…',
-      savePrompt: '保存正文',
-      clearPrompt: '清空正文',
+      customToggleHint: '同时控制人设和规则。关闭不删除已保存内容，也不影响翻译。',
+      personaTitle: '首段人设',
+      personaHint: '放在系统提示词第一段，后面保留原有模型身份。留空并保存即可只用原身份。',
+      promptTitle: '末尾规则',
+      promptHint: '原样放在系统提示词末尾，例如中文思考要求和输出规范。清空不影响人设。',
+      savePrompt: '保存',
+      clearPrompt: '清空',
       resetDefault: '恢复默认',
-      dirtyHint: '正文有未保存修改',
+      discard: '撤销修改',
+      dirtyHint: '未保存，离开前请保存',
     },
     en: {
       title: 'System Prompt Translation & Custom Prompt',
-      subtitle: 'Two independent hot-reloadable layers: built-in DSH prompt translation and a verbatim custom prompt textarea, with zero hidden dynamic CoT anchors.',
+      subtitle: 'Save each field separately, including after clearing or restoring defaults. Changes apply on the next assembly. Start a new session to see the new opening.',
       loading: 'Loading settings…',
       unavailable: 'Host settings are unavailable on this connection.',
       readonlyBanner: 'This connection is read-only.',
       saving: 'Saving…',
-      saved: 'Saved (applies on new sessions or next prompt assembly)',
+      saved: 'Saved',
       error: 'Failed to save changes.',
       on: 'On',
       off: 'Off',
@@ -65,14 +69,16 @@
       translateLabel: 'Translate Built-in System Prompts',
       translateHint: 'Translates built-in DSH prompts, plan mode, runtime context, and skill summaries into Chinese without adding persona or CoT locks.',
       customToggleLabel: 'Enable Custom Prompt',
-      customToggleHint: 'Disable to remove the custom tail section completely (e.g. allow default English CoT for coding/math).',
-      promptTitle: 'Custom Prompt Body',
-      promptHint: 'Appended verbatim to the end of the system prompt without translation or regex filtering. Saving an empty value disables injection without falling back.',
-      promptPlaceholder: 'Enter any custom prompt text; leave blank to omit…',
-      savePrompt: 'Save Text',
+      customToggleHint: 'Controls both fields. Turning it off keeps your text and does not affect translation.',
+      personaTitle: 'Opening persona',
+      personaHint: 'Appears before the original model identity in the first section. Save a blank value to keep only the original identity.',
+      promptTitle: 'Closing rules',
+      promptHint: 'Appears verbatim at the end of the system prompt. Clearing these rules does not affect the persona.',
+      savePrompt: 'Save',
       clearPrompt: 'Clear',
-      resetDefault: 'Reset Default',
-      dirtyHint: 'Unsaved edits',
+      resetDefault: 'Restore default',
+      discard: 'Discard edits',
+      dirtyHint: 'Unsaved changes. Save before leaving.',
     },
   };
 
@@ -82,7 +88,7 @@
     '.dsh-prompt-zh-settings .badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);font-weight:600}' +
     '.dsh-prompt-zh-settings .badge.ok{border-color:var(--dsw-alias-brand-primary)}' +
     '.dsh-prompt-zh-settings .card{padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1);margin-top:10px}' +
-    '.dsh-prompt-zh-settings .card:first-of-type{border-top:0;margin-top:0;padding-top:4px}' +
+    '.dsh-prompt-zh-settings .card[data-card=switches]{border-top:0;margin-top:0;padding-top:4px}' +
     '.dsh-prompt-zh-settings h3{font-size:14px;margin:0 0 8px;font-weight:600}' +
     '.dsh-prompt-zh-settings p{margin:0 0 8px}' +
     '.dsh-prompt-zh-settings .muted{color:var(--dsw-alias-label-secondary);font-size:12.5px}' +
@@ -90,8 +96,9 @@
     '.dsh-prompt-zh-settings .toggle-meta{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}' +
     '.dsh-prompt-zh-settings .toggle-meta strong{font-size:13.5px}' +
     '.dsh-prompt-zh-settings textarea{display:block;width:100%;box-sizing:border-box;min-height:180px;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:13px;line-height:1.5;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}' +
+    '.dsh-prompt-zh-settings textarea[data-field=personaPrompt]{min-height:86px}' +
     '.dsh-prompt-zh-settings textarea:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}' +
-    '.dsh-prompt-zh-settings .actions{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:10px}' +
+    '.dsh-prompt-zh-settings .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:10px}' +
     '.dsh-prompt-zh-settings .btn-group{display:flex;gap:8px;align-items:center;flex-wrap:wrap}' +
     '.dsh-prompt-zh-settings button{font:inherit;font-size:13px;flex:none;padding:5px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer;transition:background .15s,border-color .15s}' +
     '.dsh-prompt-zh-settings button:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2)}' +
@@ -125,9 +132,10 @@
             () => form.getSnapshot(),
             () => form.getSnapshot(),
           );
-          const [pending, setPending] = React.useState(false);
-          const [notice, setNotice] = React.useState('');
-          const [draft, setDraft] = React.useState(null);
+          const [pending, setPending] = React.useState(null);
+          const [notices, setNotices] = React.useState({});
+          const setNotice = (key, kind) => setNotices(prev => ({ ...prev, [key]: kind }));
+          const [drafts, setDrafts] = React.useState({});
           const alive = React.useRef(true);
 
           React.useEffect(() => {
@@ -146,35 +154,36 @@
             typeof val.enableCustomPrompt === 'boolean'
               ? val.enableCustomPrompt
               : DEFAULTS.enableCustomPrompt;
-          const savedPrompt =
-            typeof val.customPrompt === 'string'
-              ? val.customPrompt
-              : DEFAULTS.customPrompt;
-
-          const currentText = draft !== null ? draft : savedPrompt;
-          const isDirty = draft !== null && draft !== savedPrompt;
+          const saved = {
+            personaPrompt: typeof val.personaPrompt === 'string' ? val.personaPrompt : DEFAULTS.personaPrompt,
+            rulesPrompt: typeof val.rulesPrompt === 'string' ? val.rulesPrompt
+              : typeof val.customPrompt === 'string' ? val.customPrompt : DEFAULTS.rulesPrompt,
+          };
           const isReady = Boolean(state && state.status === 'ready');
           const isReadonly = isReady && state.writable !== true;
-          const disabled = pending || !isReady || state.writable !== true;
+          const disabled = pending !== null || !isReady || isReadonly;
 
           const updateField = async (key, nextValue, clearDraftAfter) => {
             if (!alive.current || disabled || !formWritable(form)) return;
-            setPending(true);
-            setNotice('saving');
+            // Serialize form writes, but allow edits in the other draft while saving.
+            setPending(key);
+            if (clearDraftAfter) setNotice('switches', undefined);
+            const statusKey = clearDraftAfter ? key : 'switches';
+            setNotice(statusKey, 'saving');
             try {
               const ok = await form.set(key, nextValue);
               if (alive.current) {
-                if (ok && clearDraftAfter) setDraft(null);
-                setNotice(ok ? 'saved' : 'error');
+                if (ok && clearDraftAfter) setDrafts(prev => ({ ...prev, [key]: undefined }));
+                setNotice(statusKey, ok ? 'saved' : 'error');
               }
             } catch {
-              if (alive.current) setNotice('error');
+              if (alive.current) setNotice(statusKey, 'error');
             } finally {
-              if (alive.current) setPending(false);
+              if (alive.current) setPending(null);
             }
           };
 
-          const trimmedLen = savedPrompt.trim().length;
+          const trimmedLen = saved.personaPrompt.trim().length + saved.rulesPrompt.trim().length;
           const customActive = enableCustomPrompt && trimmedLen > 0;
           const customBadgeText = !enableCustomPrompt
             ? t('statusCustomOff')
@@ -182,19 +191,45 @@
               ? t('statusCustomOn') + ' (' + trimmedLen + ' ' + t('charsUnit') + ')'
               : t('statusCustomEmpty');
 
-          const statusText =
-            !state || state.status === 'loading'
-              ? t('loading')
-              : !isReady
-                ? t('unavailable')
-                : isReadonly && !notice
-                  ? t('readonlyBanner')
-                  : notice
-                    ? t(notice)
-                    : isDirty
-                      ? t('dirtyHint')
-                      : '';
-          const noticeError = notice === 'error';
+          if (!isReady) return h('p', { role: 'status' }, t(!state || state.status === 'loading' ? 'loading' : 'unavailable'));
+          const statusText = isReadonly ? t('readonlyBanner') : notices.switches ? t(notices.switches) : '';
+
+          function editor(field, title, hint, rows) {
+            const current = drafts[field] ?? saved[field];
+            const dirty = current !== saved[field];
+            const label = t(title);
+            const error = notices[field] === 'error';
+            const message = notices[field] ? t(notices[field]) : dirty ? t('dirtyHint') : '';
+            const editDraft = value => {
+              setDrafts(prev => ({ ...prev, [field]: value }));
+              if (notices.switches === 'saved') setNotice('switches', undefined);
+              setNotice(field, undefined);
+            };
+            const action = (id, text, value, inactive) => h('button', {
+              type: 'button', disabled: disabled || inactive,
+              className: id === 'save' && dirty ? 'primary' : '',
+              'data-action': id + '-' + field, 'aria-label': t(text) + ' · ' + label,
+              onClick: () => id === 'save' ? updateField(field, value, true) : editDraft(value),
+            }, t(text));
+            return h('div', { className: 'card', 'data-card': field },
+              h('h3', null, label),
+              h('p', { className: 'muted' }, t(hint)),
+              h('textarea', {
+                rows, value: current, disabled: isReadonly || pending === field, 'data-field': field, 'aria-label': label,
+                onChange: (e) => editDraft(e.target.value),
+              }),
+              h('div', { className: 'actions' },
+                h('span', { className: 'status' + (error ? ' error' : ''),
+                  role: error ? 'alert' : 'status', 'aria-live': 'polite' }, message),
+                h('div', { className: 'btn-group' },
+                  action('save', 'savePrompt', current, !dirty),
+                  dirty && action('discard', 'discard', undefined, false),
+                  action('clear', 'clearPrompt', '', !current),
+                  action('reset', 'resetDefault', DEFAULTS[field], current === DEFAULTS[field]),
+                ),
+              ),
+            );
+          }
 
           return h(
             'section',
@@ -234,6 +269,7 @@
                     type: 'button',
                     role: 'switch',
                     'aria-checked': translateSystemPrompt,
+                    'aria-label': t('translateLabel'),
                     'data-field': 'translateSystemPrompt',
                     disabled,
                     onClick: () => updateField('translateSystemPrompt', !translateSystemPrompt, false),
@@ -256,6 +292,7 @@
                     type: 'button',
                     role: 'switch',
                     'aria-checked': enableCustomPrompt,
+                    'aria-label': t('customToggleLabel'),
                     'data-field': 'enableCustomPrompt',
                     disabled,
                     onClick: () => updateField('enableCustomPrompt', !enableCustomPrompt, false),
@@ -264,71 +301,10 @@
                 ),
               ),
             ),
-            h(
-              'div',
-              { className: 'card', 'data-card': 'custom-prompt' },
-              h('h3', null, t('promptTitle')),
-              h('p', { className: 'muted' }, t('promptHint')),
-              h('textarea', {
-                rows: 10,
-                value: currentText,
-                disabled,
-                'data-field': 'customPrompt',
-                placeholder: t('promptPlaceholder'),
-                onChange: (e) => {
-                  setDraft(e.target.value);
-                  if (notice === 'saved' || notice === 'error') setNotice('');
-                },
-              }),
-              h(
-                'div',
-                { className: 'actions' },
-                h(
-                  'span',
-                  {
-                    className: 'status' + (noticeError ? ' error' : ''),
-                    role: noticeError ? 'alert' : 'status',
-                    'aria-live': 'polite',
-                  },
-                  statusText,
-                ),
-                h(
-                  'div',
-                  { className: 'btn-group' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: isDirty ? 'primary' : '',
-                      'data-action': 'save-prompt',
-                      disabled: disabled || !isDirty,
-                      onClick: () => updateField('customPrompt', currentText, true),
-                    },
-                    t('savePrompt'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      'data-action': 'clear-prompt',
-                      disabled: disabled || (savedPrompt === '' && currentText === ''),
-                      onClick: () => updateField('customPrompt', '', true),
-                    },
-                    t('clearPrompt'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      'data-action': 'reset-default',
-                      disabled: disabled || (savedPrompt === DEFAULT_CUSTOM_PROMPT && !isDirty),
-                      onClick: () => updateField('customPrompt', DEFAULT_CUSTOM_PROMPT, true),
-                    },
-                    t('resetDefault'),
-                  ),
-                ),
-              ),
-            ),
+            statusText && h('span', { className: 'status' + (notices.switches === 'error' ? ' error' : ''),
+              role: notices.switches === 'error' ? 'alert' : 'status' }, statusText),
+            editor('personaPrompt', 'personaTitle', 'personaHint', 3),
+            editor('rulesPrompt', 'promptTitle', 'promptHint', 10),
           );
         }
 
