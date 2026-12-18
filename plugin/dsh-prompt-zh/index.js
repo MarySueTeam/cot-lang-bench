@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 export const name = "dsh-prompt-zh";
 
@@ -11,7 +15,7 @@ const CLEARED_RUNTIME_CONTEXT_EN = "Current runtime context: none. Earlier runti
 const CLEARED_RUNTIME_CONTEXT_ZH = "当前运行时上下文：无（此前的运行时上下文快照不再适用）。";
 
 const EXACT_REPLACEMENTS = [
-  ["## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. The declarations below are SDK bindings for this program. A declaration does not make its name a directly callable tool; only names supplied as separate tool schemas may be called directly.","## 编写 `run_code` 代码规范\n\n`run_code` 接收两个必填参数：`code`（待执行的程序）和 `description`（5–10 个词的简短动作描述）。下方声明是供该程序内部调用的 SDK 绑定（不能直接作为顶层工具名调用）。"],
+  ["## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. The declarations below are SDK bindings for this program. A declaration does not make its name a directly callable tool; only names supplied as separate tool schemas may be called directly.","## 编写 `run_code` 代码规范\n\n`run_code` 接收两个必填参数：`code`（待执行的程序）和 `description`（简短动作描述）。下方声明是供该程序内部调用的 SDK 绑定（不能直接作为顶层工具名调用）。"],
   ["Inside the program:\n\n- Call tools as `await tools.name(args)` — quoted access for exotic names: `tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value. Tool arguments must be lossless JSON.\n- A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.\n- Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Only values emitted as program output enter the conversation. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nProgram-only SDK bindings:","在程序内部：\n- 通过 `await tools.name(args)` 调用工具（含特殊字符的名称用 `tools[\"my-tool\"](args)`）。每次调用返回工具的标准 JSON 结果，入参必须是无损 JSON。\n- 工具调用失败会抛出 `ToolCallError`（含 `toolName` 和可读的 `message`），可用 `try/catch` 捕获处理。\n- 互不依赖的只读调用可用 `Promise.all` 并发执行；有先后依赖或修改状态的操作请按顺序 `await`。\n- 只有作为程序输出发出的值才会进入对话上下文（含图片的工具结果会在执行后自动附带供下一步查看，其余中间结果不会进入上下文，请按需提取关键字段）。\n\n仅限程序内调用的 SDK 类型声明："],
   // Verified against dsh-v0.2.2-rc.2; retain legacy entries below.
   ["Agent Teams is available in this session.\n\nThe Team Lead and all teammates share the same working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.\n\nUse the names returned by subagent, subagent_fork, or list_agents as owner when assigning or filtering shared tasks. The root can reassign tasks to itself or any continuable descendant; other agents claim ready tasks themselves. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. The root agent must wait for required teammates before giving the final answer.\n\nTask changes do not end wait_agent calls, add inbox messages, or start idle agents. Use send_message when another agent needs to act on a task.","当前会话已启用智能体团队（Agent Teams）。\n\n团队负责人（Team Lead）与所有成员共享同一工作目录和文件系统，文件修改对所有成员即时可见。请将写入工作拆分为互不重叠的范围，在共享任务上记录预期写入范围，并在有顺序要求的任务间设置依赖。写入范围重叠提示仅作预警，并非强制锁。\n\n分配或筛选共享任务时，请将 subagent、subagent_fork 或 list_agents 返回的名称用作 owner。根智能体可将任务重新分配给自己或任意可继续对话的后代智能体；其他智能体自行领取已就绪的任务。共享任务流程为：list → get → 带当前 revision 执行 claim → 执行工作 → complete。任务就绪不会自动启动负责人。根智能体必须等待所有必需成员完成工作后，才能给出最终回复。\n\n任务变更不会结束 wait_agent 调用、添加收件箱消息或启动空闲智能体。需要其他智能体处理任务时，请使用 send_message。"],
@@ -66,10 +70,6 @@ If \`ask_advisor\` fails or its route is unavailable, plan on your own and note 
 5. 对结果负责：在最终计划中说明采纳或舍弃了哪些顾问思路及其原因。
 
 若 \`ask_advisor\` 失败或不可用，自行完成规划并注明顾问不可用。`
-  ],
-  [
-    `For explicitly authorized signed-in browser work, use background_browser_* when the companion is connected. It owns task tabs and refuses foreground fallback. Public pages and localhost normally remain on isolated Playwright. Finish tasks explicitly; keep user deliverables. A missing companion is not permission to use desktop shortcuts.`,
-    `对于明确授权且需复用已登录状态的浏览器任务，在伴生扩展（companion）已连接时使用 \`background_browser_*\`。它管理专属后台任务标签页并拒绝切回前台。公开页面与 localhost 默认仍使用隔离的 Playwright。任务结束时显式调用 finish 并保留用户交付物；伴生扩展未连接不代表获准改用桌面快捷键操作。`
   ],
   [
     `Agent Teams is available in this session
@@ -172,42 +172,6 @@ Use the target returned by spawn_teammate or list_agents for send_message and in
     `独立的子任务委派请在同一条回复中并行调用 \`subagent\` 或 \`subagent_fork\` 启动，并在其运行期间继续推进其他有用工作。`
   ],
   [
-    `### MCP server: cua-driver-mcp
-
-cua-driver: background GUI automation. No shell: for non-GUI outcomes use an app API/SDK, CLI or filesystem and read the result back there.
-
-Efficient loop:
-1. \`list_windows({app:"Name"})\` or \`launch_app\` for \`pid\` and \`window_id\`.
-2. Read narrowly: \`get_window_state\` with \`query:"Save"\` (or \`max_elements\`). Re-read with \`since:"latest"\`; for just a picture, \`include_accessibility_tree:false\`.
-3. Act by \`element_token\` (UIA (UI Automation)): row \`[N]\` is \`<snapshot_id>:N\`. Pixel \`x,y\` only for surfaces missing from the tree.
-4. Act through \`run_steps({steps:[{tool,args}],observe:{}})\`, even for one step: it stops at the first failure and returns what changed. Loops, branches or retries: one \`run_script\` call (sandboxed JavaScript).
-5. Verify at checkpoints, not after every action: \`verify_state(pid, window_id, expect)\`. \`unknown\` and \`effect:"unverifiable"\` are not success.
-
-Use the narrowest semantic route first: \`set_window_frame\` plus \`list_windows\` for geometry, typed browser tools for pages, clipboard tools for the clipboard. Stay in the background; \`delivery_mode:"foreground"\` only if refused or unverifiable.
-
-Chrome/Edge/Brave page: \`get_browser_state({pid, window_id})\`, its \`detail.next_call\` (\`browser_prepare\`) if refused, then \`browser_click\`/\`browser_type\`/\`browser_pointer\` (hover, drag); never desktop pointer tools.
-
-\`start_session\` is optional; repeat a short \`session\` label on every call that accepts it. On continuation/recent-work, call \`history_status\`; if ready, make one bounded initial \`history_query\` before broad discovery.
-
-Details: \`skill://cua-driver/SKILL.md\` and WINDOWS.md (UIA tree, UWP/ApplicationFrameHost hosting, Session 0 isolation).`,
-    `### MCP 服务器：cua-driver-mcp
-
-cua-driver：后台 GUI 自动化工具（不含 shell；非 GUI 任务请直接使用应用 API/SDK、CLI 或文件系统）。
-
-高效操作循环：
-1. 调用 \`list_windows({app:"Name"})\` 或 \`launch_app\` 获取 \`pid\` 与 \`window_id\`。
-2. 窄范围读取：用 \`get_window_state\` 配合 \`query:"Save"\`（或 \`max_elements\`）。后续重读传 \`since:"latest"\`；仅需截图时传 \`include_accessibility_tree:false\`。
-3. 优先按 \`element_token\`（UIA）操作：第 \`[N]\` 行对应 \`<snapshot_id>:N\`；仅当控件不在无障碍树中时才用像素坐标 \`x,y\`。
-4. 通过 \`run_steps({steps:[{tool,args}],observe:{}})\` 执行动作（哪怕只有一步）：遇错即停并返回状态差异。需要循环、分支或重试时，合并为一次 \`run_script\` 调用。
-5. 在关键检查点调用 \`verify_state(pid, window_id, expect)\` 验证，无需步步验证；\`unknown\` 和 \`effect:"unverifiable"\` 不代表成功。
-
-优先选择最精准的语义通道：调整窗口几何位置用 \`set_window_frame\` + \`list_windows\`，网页用专用 browser 工具，剪贴板用 clipboard 工具。默认保持后台执行，仅在被拒绝或无法验证时才用 \`delivery_mode:"foreground"\`。
-
-Chrome/Edge/Brave 网页：先调 \`get_browser_state({pid, window_id})\`，若被拒绝则按 \`detail.next_call\` 调 \`browser_prepare\`，随后用 \`browser_click\`/\`browser_type\`/\`browser_pointer\`，切勿使用桌面鼠标工具点网页。
-
-\`start_session\` 可选；多步操作请在支持 \`session\` 参数的调用中重复传入同一个简短标签。续接任务或回溯近期操作时，先调用 \`history_status\`；若就绪，在全面探测前先执行一次有界的 \`history_query\`。详情见 \`skill://cua-driver/SKILL.md\` 与 WINDOWS.md。`
-  ],
-  [
     `# Repository file tools
 
 | Task | Tool |
@@ -276,7 +240,7 @@ Inside the program:
 Program-only SDK bindings:`,
     `## 编写 \`run_code\` 代码规范
 
-\`run_code\` 接收两个必填参数：\`code\`（异步 TypeScript 函数体，仅支持可擦除类型语法——禁用 \`enum\` 或 \`namespace\`；类型注解仅作提示，运行时会擦除类型）和 \`description\`（5–10 个词的简短动作描述）。下方声明是供该程序内部调用的 SDK 绑定（不能直接作为顶层工具名调用）。
+\`run_code\` 接收两个必填参数：\`code\`（异步 TypeScript 函数体，仅支持可擦除类型语法——禁用 \`enum\` 或 \`namespace\`；类型注解仅作提示，运行时会擦除类型）和 \`description\`（简短动作描述）。下方声明是供该程序内部调用的 SDK 绑定（不能直接作为顶层工具名调用）。
 
 在程序内部：
 - 通过 \`await tools.name(args)\` 调用工具（含特殊字符的名称用 \`tools["my-tool"](args)\`）。每次调用返回工具的标准 JSON 结果，入参必须是无损 JSON。
@@ -286,7 +250,7 @@ Program-only SDK bindings:`,
 
 仅限程序内调用的 SDK 类型声明：`
   ],
-  ["## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the body of an async TypeScript function (erasable syntax only — no `enum` or namespaces; type annotations are advisory, the code runs type-stripped), and `description`, a short summary of what the program does. The declarations below are SDK bindings for this program. A declaration does not make its name a directly callable tool; only names supplied as separate tool schemas may be called directly.","## 编写 `run_code` 代码规范\n\n`run_code` 接收两个必填参数：`code`（异步 TypeScript 函数体，仅支持可擦除类型语法——禁用 `enum` 或 `namespace`；类型注解仅作提示，运行时会擦除类型）和 `description`（5–10 个词的简短动作描述）。下方声明是供该程序内部调用的 SDK 绑定（不能直接作为顶层工具名调用）。"],
+  ["## Writing code for run_code\n\n`run_code` takes two required arguments: `code`, the body of an async TypeScript function (erasable syntax only — no `enum` or namespaces; type annotations are advisory, the code runs type-stripped), and `description`, a short summary of what the program does. The declarations below are SDK bindings for this program. A declaration does not make its name a directly callable tool; only names supplied as separate tool schemas may be called directly.","## 编写 `run_code` 代码规范\n\n`run_code` 接收两个必填参数：`code`（异步 TypeScript 函数体，仅支持可擦除类型语法——禁用 `enum` 或 `namespace`；类型注解仅作提示，运行时会擦除类型）和 `description`（简短动作描述）。下方声明是供该程序内部调用的 SDK 绑定（不能直接作为顶层工具名调用）。"],
   ["Inside the program:\n\n- Call tools as `await tools.name(args)` — quoted access for exotic names: `tools[\"my-tool\"](args)`. Every call resolves to the tool's typed canonical JSON value. Tool arguments must be lossless JSON.\n- A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.\n- Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.\n- Emit results with `return` and/or `console.log(...)`. Only what you print or return is program output. A successful tool result containing an image is attached after the run so you can inspect it on the next step; every other intermediate result stays out of the conversation, so extract just what you need.\n\nProgram-only SDK bindings:","在程序内部：\n- 通过 `await tools.name(args)` 调用工具（含特殊字符的名称用 `tools[\"my-tool\"](args)`）。每次调用返回工具的标准 JSON 结果，入参必须是无损 JSON。\n- 工具调用失败会抛出 `ToolCallError`（含 `toolName` 和可读的 `message`），可用 `try/catch` 捕获处理。\n- 互不依赖的只读调用可用 `Promise.all` 并发执行；有先后依赖或修改状态的操作请按顺序 `await`。\n- 使用 `return` 或 `console.log(...)` 输出结果——只有打印或返回的值才会进入对话上下文（含图片的工具结果会在执行后自动附带供下一步查看，其余中间结果不会进入上下文，请按需提取关键字段）。\n\n仅限程序内调用的 SDK 类型声明："],
   [" When no separate `bash` schema is supplied, invoke a declared `bash` binding inside `run_code`:"," 若没有单独提供 `bash` 工具 Schema，请在 `run_code` 内调用已声明的 `bash` 绑定："],
   [
@@ -310,7 +274,151 @@ Program-only SDK bindings:`,
 // Short capability branch follows the longer legacy entry.
 EXACT_REPLACEMENTS.push(["Use the grep tool — not shell grep or rg — to search file contents.","搜索文件内容请使用 `grep` 工具，而非 shell grep 或 rg。"]);
 
-const HARNESS_IDENTITY_ZH = "你是由 DeepSeek Harness 驱动的专业、务实的中文编程智能体。";
+export const HARNESS_IDENTITY_ZH = "你是由 DeepSeek Harness 驱动的智能体。";
+export const CUSTOM_SECTION_NAME = "dsh-prompt-zh:custom";
+export const LEGACY_LANG_SECTION_NAME = "dsh-prompt-zh:language";
+const OWNED_SECTION_NAMES = new Set([CUSTOM_SECTION_NAME, LEGACY_LANG_SECTION_NAME]);
+
+export const PUBLIC_DEFAULT_PROMPT = "请使用自然、清晰的中文回复。代码、命令、标识符及报错原文可保持原样。";
+export const DEFAULT_CUSTOM_PROMPT = PUBLIC_DEFAULT_PROMPT;
+
+export const DEFAULT_PLUGIN_CONFIG = Object.freeze({
+  translateSystemPrompt: true,
+  enableCustomPrompt: true,
+  customPrompt: DEFAULT_CUSTOM_PROMPT
+});
+
+function collectHostModuleAnchors() {
+  const anchors = [];
+  if (process.env.DSH_PROMPT_ZH_HOST_MODULES) {
+    anchors.push(join(process.env.DSH_PROMPT_ZH_HOST_MODULES, "__anchor__.cjs"));
+  }
+  if (process.env.DSH_TEST_HOST_ROOT) {
+    anchors.push(join(process.env.DSH_TEST_HOST_ROOT, "package.json"));
+  }
+  if (process.argv[1] && !process.argv[1].startsWith("-")) {
+    anchors.push(resolve(process.argv[1]));
+  }
+  if (typeof process.resourcesPath === "string" && process.resourcesPath !== "") {
+    anchors.push(join(process.resourcesPath, "app.asar", "dsh", "package.json"));
+    anchors.push(join(process.resourcesPath, "app.asar", "package.json"));
+  }
+  anchors.push(import.meta.url);
+  return anchors;
+}
+
+export function loadHostSchemastery() {
+  for (const anchor of collectHostModuleAnchors()) {
+    try {
+      const targetAnchor = anchor.startsWith("file://") ? anchor : pathToFileURL(anchor).href;
+      if (!anchor.startsWith("file://") && !existsSync(anchor)) continue;
+      const req = createRequire(targetAnchor);
+      const mod = req("@deepseek-ai/schemastery");
+      const S = mod?.default ?? mod;
+      if (S && typeof S.object === "function") return S;
+    } catch (err) {
+      if (
+        err &&
+        err.code !== "MODULE_NOT_FOUND" &&
+        err.code !== "ERR_MODULE_NOT_FOUND" &&
+        err.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED"
+      ) {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
+export function unwrapVolatile(value) {
+  let current = value;
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (!current || typeof current !== "object" || ("~standard" in current)) return current;
+    if (typeof current.get === "function") {
+      try {
+        current = current.get();
+        continue;
+      } catch {
+        return undefined;
+      }
+    }
+    return current;
+  }
+  return current;
+}
+
+export function resolvePluginConfig(rawConfig, defaultPrompt = DEFAULT_CUSTOM_PROMPT) {
+  const base = unwrapVolatile(rawConfig);
+  const src = base && typeof base === "object" && !Array.isArray(base) ? base : {};
+  const rawTranslate = unwrapVolatile(src.translateSystemPrompt);
+  const rawEnableCustom = unwrapVolatile(src.enableCustomPrompt);
+  const rawCustomPrompt = unwrapVolatile(src.customPrompt);
+
+  const translateSystemPrompt =
+    typeof rawTranslate === "boolean" ? rawTranslate : true;
+  const enableCustomPrompt =
+    typeof rawEnableCustom === "boolean" ? rawEnableCustom : true;
+  const customPrompt =
+    typeof rawCustomPrompt === "string"
+      ? rawCustomPrompt
+      : typeof defaultPrompt === "string"
+        ? defaultPrompt
+        : "";
+  const hasCustomPrompt = enableCustomPrompt && customPrompt.trim().length > 0;
+
+  return {
+    translateSystemPrompt,
+    enableCustomPrompt,
+    customPrompt,
+    hasCustomPrompt
+  };
+}
+
+export function createConfigSchema(schema, defaultPrompt = DEFAULT_CUSTOM_PROMPT) {
+  const fallbackPrompt = typeof defaultPrompt === "string" ? defaultPrompt : "";
+  if (!schema || typeof schema.object !== "function") {
+    return {
+      "~standard": {
+        version: 1,
+        vendor: "dsh-prompt-zh",
+        validate: (value) => {
+          const resolved = resolvePluginConfig(value, fallbackPrompt);
+          return {
+            value: {
+              translateSystemPrompt: resolved.translateSystemPrompt,
+              enableCustomPrompt: resolved.enableCustomPrompt,
+              customPrompt: resolved.customPrompt
+            }
+          };
+        }
+      }
+    };
+  }
+  const vol = (field) => (typeof field.volatile === "function" ? field.volatile() : field);
+  const strBase = schema.string();
+  const textareaField = typeof strBase.role === "function" ? strBase.role("textarea") : strBase;
+  return schema.object({
+    translateSystemPrompt: vol(
+      schema
+        .boolean()
+        .default(true)
+        .description("翻译 DSH 系统自带提示词、运行时上下文与技能摘要（仅做等义汉化，不附加人设或思考语言锁）")
+    ),
+    enableCustomPrompt: vol(
+      schema
+        .boolean()
+        .default(true)
+        .description("启用自定义提示词（原样追加至系统提示词末端；关闭后完全移除，留空正文等同关闭）")
+    ),
+    customPrompt: vol(
+      textareaField
+        .default(fallbackPrompt)
+        .description("自定义提示词正文（多行纯文本，不经过翻译器，清空即不追加）")
+    )
+  });
+}
+
+export const Config = createConfigSchema(loadHostSchemastery(), DEFAULT_CUSTOM_PROMPT);
 export const THINKING_LANG_RULE = "除非用户明确要求使用其他语言，否则请全程使用中文进行内部思考（思维链/Reasoning）与最终回复；严禁使用英文思维链（代码标识符、报错原文、命令名、专有协议名与数学符号可自然保留原文，不必生硬强译）。";
 export const OUTPUT_STYLE_RULE = "3. 输出交付契约：遵循题目指定结构直接给出明确结论与完整交付物，确保最终结论与正文推导逐式一致；若复核增删条目或修订中间值，发稿前须重算全部汇总计数/合计并核对编号前缀、正负号与格式契约；零草稿残留（禁留“等等/再算一下”或自问自答）；审计排障仅报有确凿反例/触发路径/原文矛盾的真缺陷，合理标准条款明确排除不凑数；地道中文表达，杜绝直译腔与非专有英文普通词/动词混写。";
 export const LANG_RULE_LINE = THINKING_LANG_RULE;
@@ -326,9 +434,15 @@ export const LANG_SECTION_TEXT = [
 ].join("\n");
 export const MINIMAX_TURN0_USER_RULE = "【中文思考与交付提醒】请全程使用中文进行内部思考，严禁使用英文思维链（代码标识符与数学符号可留原文）；精确任务收尾前核全调用点/小规模边界反算，闭环即收束；回复零草稿残留、地道中文不混写非专有英文词、无确凿反例不误报。";
 export const TIME_CONTEXT_USER_RULE = MINIMAX_TURN0_USER_RULE;
-export const SPARSE_ENGLISH_WASHOUT_ANCHOR = "【中文思考锚点：上方为英文工具输出，请保持全程中文内部思考（严禁使用英文思维链，仅代码标识符/报错原文留原样），继续排查与验证。】";
-export const SPARSE_EN_CHAR_THRESHOLD = 150;
+export const SPARSE_ENGLISH_WASHOUT_ANCHOR = "【中文思考锚点：上方为英文工具输出，请保持全程中文内部思考（严禁使用英文思维链，仅代码标识符/报错原文留原样），继续当前任务。】";
+export const SPARSE_EN_CHAR_THRESHOLD = 400;
 export const SPARSE_EN_RATIO_THRESHOLD = 0.6;
+export const WASHOUT_COOLDOWN_STEPS = 3;
+export const WASHOUT_BIG_OVERRIDE_EN_CHARS = 2000;
+export const WASHOUT_REASONING_MIN_CHARS = 80;
+export const WASHOUT_DRIFT_ZH_RATIO = 0.3;
+export const WASHOUT_INEFFECTIVE_ZH_RATIO = 0.1;
+export const WASHOUT_MAX_INEFFECTIVE_STREAK = 2;
 
 const ANY_LANG_ANCHOR_RE = /【(?:中文思考锚点|中文思考与交付提醒|思考与表达提示|思维链语言要求)/;
 const TURN_STEP_RE = /(?:turn\s+(\d+)\s*,\s*step\s+(\d+)|第\s*(\d+)\s*轮第\s*(\d+)\s*步)/i;
@@ -349,6 +463,10 @@ const FORMAL_SIG_RE = /`[a-zA-Z_]\w*\([^)\n]{10,}\)\s*->\s*[^`\n]+`|\bdef\s+[a-z
 const USER_PROMPT_SOURCE_KINDS = new Set(["user", "input", "human"]);
 
 const OTHER_KNOWN_MODEL_RE = /(?:^|[^a-z0-9])(gemini|claude|gpt|o[134]|qwen|llama|mistral|kimi|moonshot|glm|doubao|seed|grok|sonnet|opus|haiku)(?:$|[^a-z0-9])/i;
+const ZH_COT_MODEL_RE = /(?:^|[^a-z0-9])(?:deepseek|minimax|qwen|(?:chat)?glm|kimi|moonshot|doubao|seed)(?:$|[^a-z])/i;
+const ZH_COT_PROVIDER_RE = /(?:^|[^a-z0-9])(?:deepseek|minimax|qwen|(?:chat)?glm|zhipu|kimi|moonshot|doubao|seed)(?:$|[^a-z])/i;
+const NON_ZH_COT_MODEL_RE = /(?:^|[^a-z0-9])(?:(?:gemini|claude|gpt|grok|sonnet|opus|haiku|llama|mistral)(?:$|[^a-z])|o[134](?:$|[^a-z0-9]))/i;
+const NON_ZH_COT_PROVIDER_RE = /(?:^|[^a-z0-9])(?:google|vertex|anthropic|openai|xai|mistral|cohere|bedrock|gemini|claude)(?:$|[^a-z])/i;
 
 function pickNonEmptyString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -433,6 +551,70 @@ export function detectModelFamily(ctxOrReq) {
   return "default";
 }
 
+export function supportsZhReasoningWashoutAnchor(ctxOrModelFamily) {
+  if (typeof ctxOrModelFamily === "string") {
+    const lower = ctxOrModelFamily.trim().toLowerCase();
+    if (!lower || lower === "default" || lower === "non-zh-cot" || lower === "unknown") {
+      return false;
+    }
+    if (lower === "deepseek" || lower === "minimax" || lower === "zh-cot") {
+      return true;
+    }
+    if (lower.includes("minimax") || lower.includes("deepseek") || ZH_COT_MODEL_RE.test(lower)) {
+      return true;
+    }
+    if (NON_ZH_COT_MODEL_RE.test(lower) || NON_ZH_COT_PROVIDER_RE.test(lower)) {
+      return false;
+    }
+    return false;
+  }
+  if (!ctxOrModelFamily || typeof ctxOrModelFamily !== "object") {
+    return false;
+  }
+  const { provider, model } = extractRoute(ctxOrModelFamily);
+  if (model) {
+    const lowerModel = model.toLowerCase();
+    if (lowerModel.includes("minimax") || lowerModel.includes("deepseek") || ZH_COT_MODEL_RE.test(lowerModel)) {
+      return true;
+    }
+    if (NON_ZH_COT_MODEL_RE.test(lowerModel)) {
+      return false;
+    }
+  }
+  if (provider) {
+    const lowerProvider = provider.toLowerCase();
+    if (lowerProvider.includes("minimax") || lowerProvider.includes("deepseek") || ZH_COT_PROVIDER_RE.test(lowerProvider)) {
+      return true;
+    }
+    if (NON_ZH_COT_PROVIDER_RE.test(lowerProvider)) {
+      return false;
+    }
+  }
+  if (typeof ctxOrModelFamily.modelFamily === "string") {
+    return supportsZhReasoningWashoutAnchor(ctxOrModelFamily.modelFamily);
+  }
+  return false;
+}
+
+function routesDiffer(prevRoute, nextRoute) {
+  if (!prevRoute || !nextRoute) return false;
+  const prevModel = (prevRoute.model || "").trim().toLowerCase();
+  const nextModel = (nextRoute.model || "").trim().toLowerCase();
+  const prevProvider = (prevRoute.provider || "").trim().toLowerCase();
+  const nextProvider = (nextRoute.provider || "").trim().toLowerCase();
+  if (prevModel && nextModel && prevModel !== nextModel) return true;
+  if (prevProvider && nextProvider && prevProvider !== nextProvider) return true;
+  if ((!prevModel || !nextModel) && (!prevProvider || !nextProvider)) {
+    if (
+      detectModelFamily(prevRoute) !== detectModelFamily(nextRoute) ||
+      supportsZhReasoningWashoutAnchor(prevRoute) !== supportsZhReasoningWashoutAnchor(nextRoute)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function extractTextFromContent(content) {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -505,7 +687,7 @@ function scanSessionBackward(session, visitor) {
         continue;
       }
       if (!ev) continue;
-      if (visitor(ev) === true) return true;
+      if (visitor(ev, s) === true) return true;
     }
     return false;
   }
@@ -526,23 +708,23 @@ function scanSessionBackward(session, visitor) {
   if (!list && Array.isArray(session.messages)) list = session.messages;
   if (!list) return false;
   for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (visitor(list[i]) === true) return true;
+    if (visitor(list[i], i) === true) return true;
   }
   return false;
 }
 
 function scanCandidateMessagesBackward(payloadOrMessages, decisionMessages, visitor) {
   const seen = new Set();
-  const visitItem = (item) => {
+  const visitItem = (item, seqIdx = null) => {
     if (!item || typeof item !== "object") return false;
     if (seen.has(item)) return false;
     seen.add(item);
-    return visitor(item) === true;
+    return visitor(item, seqIdx) === true;
   };
   const scanArrayBackward = (list) => {
     if (!Array.isArray(list)) return false;
     for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (visitItem(list[i])) return true;
+      if (visitItem(list[i], null)) return true;
     }
     return false;
   };
@@ -564,7 +746,7 @@ function scanCandidateMessagesBackward(payloadOrMessages, decisionMessages, visi
 
   const session = resolveSession(payloadOrMessages);
   if (session) {
-    if (scanSessionBackward(session, visitItem)) return true;
+    if (scanSessionBackward(session, (ev, s) => visitItem(ev, s))) return true;
   }
   return false;
 }
@@ -649,7 +831,163 @@ export function detectEnglishToolWashout(toolOutputsOrMessages, options = {}) {
 }
 
 export function shouldInjectWashoutAnchor(toolOutputsOrMessages, options = {}) {
+  const hasModelSpec =
+    typeof options?.modelFamily === "string" ||
+    hasRouteInfo(options) ||
+    (!Array.isArray(toolOutputsOrMessages) &&
+      typeof toolOutputsOrMessages === "object" &&
+      toolOutputsOrMessages !== null &&
+      hasRouteInfo(toolOutputsOrMessages));
+  if (hasModelSpec) {
+    const candidate = hasRouteInfo(options)
+      ? options
+      : !Array.isArray(toolOutputsOrMessages) &&
+          typeof toolOutputsOrMessages === "object" &&
+          toolOutputsOrMessages !== null &&
+          hasRouteInfo(toolOutputsOrMessages)
+        ? toolOutputsOrMessages
+        : options.modelFamily;
+    if (!supportsZhReasoningWashoutAnchor(candidate)) {
+      return false;
+    }
+  }
   return detectEnglishToolWashout(toolOutputsOrMessages, options).triggered;
+}
+
+function extractTextFromReasoningField(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    const parts = [];
+    for (const part of value) {
+      if (typeof part === "string") {
+        parts.push(part);
+      } else if (part && typeof part === "object") {
+        const sub =
+          typeof part.thinking === "string"
+            ? part.thinking
+            : typeof part.reasoning === "string"
+              ? part.reasoning
+              : typeof part.thought === "string"
+                ? part.thought
+                : typeof part.text === "string"
+                  ? part.text
+                  : typeof part.content === "string"
+                    ? part.content
+                    : Array.isArray(part.summary)
+                      ? extractTextFromReasoningField(part.summary)
+                      : "";
+        if (sub) parts.push(sub);
+      }
+    }
+    return parts.filter(Boolean).join("\n");
+  }
+  if (value && typeof value === "object") {
+    if (typeof value.thinking === "string") return value.thinking;
+    if (typeof value.reasoning === "string") return value.reasoning;
+    if (typeof value.thought === "string") return value.thought;
+    if (typeof value.text === "string") return value.text;
+    if (typeof value.content === "string") return value.content;
+    if (Array.isArray(value.summary)) return extractTextFromReasoningField(value.summary);
+  }
+  return "";
+}
+
+function extractReasoningTextFromMessage(msg, item) {
+  if (!msg || typeof msg !== "object") return "";
+  const parts = [];
+  const pushUnique = (str) => {
+    const trimmed = typeof str === "string" ? str.trim() : "";
+    if (trimmed && !parts.includes(trimmed)) parts.push(trimmed);
+  };
+  pushUnique(extractTextFromReasoningField(msg.reasoning_content));
+  pushUnique(extractTextFromReasoningField(msg.reasoning));
+  pushUnique(extractTextFromReasoningField(msg.thinking));
+  if (Array.isArray(msg.content)) {
+    for (const part of msg.content) {
+      if (!part || typeof part !== "object") continue;
+      const t = typeof part.type === "string" ? part.type.toLowerCase() : "";
+      if (t === "thinking" || t === "reasoning" || t === "thought") {
+        pushUnique(extractTextFromReasoningField(part));
+      } else if (part.thought === true && typeof part.text === "string") {
+        pushUnique(part.text);
+      }
+    }
+  }
+  if (item && typeof item === "object" && item !== msg) {
+    const data = item.data && typeof item.data === "object" ? item.data : null;
+    if (data && data !== msg) {
+      pushUnique(extractTextFromReasoningField(data.reasoning_content));
+      pushUnique(extractTextFromReasoningField(data.reasoning));
+      pushUnique(extractTextFromReasoningField(data.thinking));
+    }
+  }
+  return parts.join("\n");
+}
+
+export function analyzeReasoningLanguage(reasoningText) {
+  const text = typeof reasoningText === "string" ? reasoningText.trim() : "";
+  const charLength = text.length;
+  if (!text) {
+    return {
+      charLength: 0,
+      enChars: 0,
+      zhChars: 0,
+      langTotal: 0,
+      zhRatio: 0,
+      substantive: false
+    };
+  }
+  const enMatches = text.match(ASCII_ALPHA_RE);
+  const zhMatches = text.match(CJK_CHAR_RE);
+  const enChars = enMatches ? enMatches.length : 0;
+  const zhChars = zhMatches ? zhMatches.length : 0;
+  const langTotal = enChars + zhChars;
+  const zhRatio = langTotal > 0 ? zhChars / langTotal : 0;
+  const substantive = charLength >= WASHOUT_REASONING_MIN_CHARS && langTotal > 0;
+  return { charLength, enChars, zhChars, langTotal, zhRatio, substantive };
+}
+
+function findLatestAssistantInfo(payloadOrMessages, decisionMessages) {
+  let result = {
+    found: false,
+    msg: null,
+    key: null,
+    text: "",
+    analysis: analyzeReasoningLanguage("")
+  };
+  scanCandidateMessagesBackward(payloadOrMessages, decisionMessages, (item, seqIdx) => {
+    const msg = unwrapEventMessage(item);
+    if (msg && typeof msg.role === "string" && msg.role.toLowerCase() === "assistant") {
+      const text = extractReasoningTextFromMessage(msg, item);
+      const key =
+        typeof item.seq === "number"
+          ? `seq:${item.seq}`
+          : typeof seqIdx === "number"
+            ? `session:${seqIdx}`
+            : typeof msg.id === "string" && msg.id
+              ? `id:${msg.id}`
+              : null;
+      result = {
+        found: true,
+        msg,
+        key,
+        text,
+        analysis: analyzeReasoningLanguage(text)
+      };
+      return true;
+    }
+    return false;
+  });
+  return result;
+}
+
+export function extractLatestAssistantReasoning(payloadOrMessages, decisionMessages) {
+  const info = findLatestAssistantInfo(payloadOrMessages, decisionMessages);
+  return {
+    found: info.found,
+    text: info.text,
+    ...info.analysis
+  };
 }
 
 export function hasPriorAssistantMessage(payloadOrMessages, decisionMessages) {
@@ -947,10 +1285,17 @@ export function shouldInjectTimeContextLangRule(modelFamily, context) {
   if (!context || typeof context !== "object") {
     return modelFamily === "minimax";
   }
+  const routeCandidate = hasRouteInfo(context)
+    ? context
+    : hasRouteInfo(context.payload)
+      ? context.payload
+      : modelFamily;
+  const washoutSupported = supportsZhReasoningWashoutAnchor(routeCandidate);
   const washout =
-    typeof context.washoutDetected === "boolean"
+    washoutSupported &&
+    (typeof context.washoutDetected === "boolean"
       ? context.washoutDetected
-      : shouldInjectWashoutAnchor(context.stepMessages ?? context.recentToolOutputs ?? context, context);
+      : shouldInjectWashoutAnchor(context.stepMessages ?? context.recentToolOutputs ?? context, context));
   if (washout) return true;
   if (modelFamily === "minimax") {
     const turnZero =
@@ -969,30 +1314,20 @@ export function shouldInjectTimeContextLangRule(modelFamily, context) {
 
 export function translateSectionText(text) {
   if (typeof text !== "string" || !text) return text;
-  if (text === "You are an AI agent powered by DeepSeek Harness." || text === "你是由 DeepSeek Harness 驱动的智能体。") {
+  if (text === "You are an AI agent powered by DeepSeek Harness.") {
     return HARNESS_IDENTITY_ZH;
   }
-  if (text.startsWith("You are a coding agent powered by the ") || text.startsWith("你是由 DeepSeek Harness 驱动的")) {
+  if (text.startsWith("You are a coding agent powered by the ")) {
     const lines = text.split("\n");
     const firstLine = lines[0];
-    const modelMatch = firstLine.match(/powered by the (.+?) model\./) || firstLine.match(/基于 (.+?) 模型/);
-    const modelName = modelMatch ? modelMatch[1] : "{{model}}";
-    const restLines = lines.slice(1).filter((l) => {
-      const trimmed = l.trim();
-      return (
-        trimmed !== "" &&
-        trimmed !== THINKING_LANG_RULE &&
-        trimmed !== OUTPUT_STYLE_RULE &&
-        !trimmed.startsWith("思考语言：") &&
-        !trimmed.startsWith("输出文风：") &&
-        !trimmed.includes("严禁使用英文思维链")
-      );
-    });
-    return [
-      `你是由 DeepSeek Harness 驱动的中文编程智能体，基于 ${modelName} 模型运行。`,
-      LANG_RULE_LINE,
-      ...restLines
-    ].join("\n");
+    const modelMatch = firstLine.match(/powered by the (.+?) model\./);
+    if (modelMatch) {
+      const modelName = modelMatch[1];
+      return [
+        `你是由 DeepSeek Harness 驱动的编程智能体，基于 ${modelName} 模型运行。`,
+        ...lines.slice(1)
+      ].join("\n");
+    }
   }
   let out = text.replace(
     /Start independent delegations with ((?:`[^`]+`)(?: or `[^`]+`)*) together in one assistant message and continue useful work while they run\. When only waiting for their results remains, end your turn instead of sleeping or polling; the next result starts a new turn\. Collect the subagent results required to complete the task before giving the user a final answer\.\n\nBash, formatters, code generators, and scripts can overwrite concurrent edits without conflict detection; coordinate their changes explicitly\. The agent integrating the work must review the final diff and run relevant tests\./g,
@@ -1092,12 +1427,75 @@ export function translateContextsArray(contexts) {
 }
 
 const patchOwner = Symbol("dsh-prompt-zh-owner");
+const standaloneMountToken = Symbol("dsh-prompt-zh-standalone");
 const activeMounts = new Set();
 let lifecycleManaged = false;
 const patchedPrototypes = new Map();
+const receiverConfigBindings = new WeakMap();
+const mountReceiverRefs = new Map();
 
-function isPatchActive() {
+function isPatchActive(mountToken) {
+  if (mountToken === undefined || mountToken === standaloneMountToken) return true;
   return !lifecycleManaged || activeMounts.size > 0;
+}
+
+function bindReceiverConfig(receiver, mountToken, getConfig) {
+  if (!receiver || typeof receiver !== "object") return;
+  const token = mountToken ?? standaloneMountToken;
+  const reader =
+    typeof getConfig === "function"
+      ? getConfig
+      : () => resolvePluginConfig(null);
+  let entries = receiverConfigBindings.get(receiver);
+  if (!entries) {
+    entries = [];
+    receiverConfigBindings.set(receiver, entries);
+  }
+  const existingIdx = entries.findIndex((e) => e.mountToken === token);
+  if (existingIdx !== -1) {
+    entries[existingIdx] = { mountToken: token, getConfig: reader };
+  } else {
+    entries.push({ mountToken: token, getConfig: reader });
+  }
+  if (token !== standaloneMountToken) {
+    let refs = mountReceiverRefs.get(token);
+    if (!refs) {
+      refs = new Set();
+      mountReceiverRefs.set(token, refs);
+    }
+    refs.add(new WeakRef(receiver));
+  }
+}
+
+function unbindMountReceivers(mountToken) {
+  const refs = mountReceiverRefs.get(mountToken);
+  if (!refs) return;
+  mountReceiverRefs.delete(mountToken);
+  for (const ref of refs) {
+    const receiver = ref.deref();
+    if (!receiver) continue;
+    const entries = receiverConfigBindings.get(receiver);
+    if (!entries) continue;
+    const next = entries.filter((e) => e.mountToken !== mountToken);
+    if (next.length > 0) {
+      receiverConfigBindings.set(receiver, next);
+    } else {
+      receiverConfigBindings.delete(receiver);
+    }
+  }
+}
+
+function readReceiverConfig(receiver) {
+  if (!receiver || typeof receiver !== "object") return null;
+  const entries = receiverConfigBindings.get(receiver);
+  if (!entries || entries.length === 0) return null;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (entry.mountToken === standaloneMountToken || activeMounts.has(entry.mountToken)) {
+      return entry.getConfig();
+    }
+  }
+  return null;
 }
 
 function recordPatchedProperty(proto, prop, origDesc) {
@@ -1123,10 +1521,24 @@ export function unpatchAllPrototypes() {
     }
   }
   patchedPrototypes.clear();
+  for (const token of Array.from(mountReceiverRefs.keys())) {
+    unbindMountReceivers(token);
+  }
+  activeMounts.clear();
+  lifecycleManaged = false;
 }
 
-export function patchRefreshContextOn(target) {
-  if (!isPatchActive()) return;
+function translateRefreshResult(res) {
+  if (res && typeof res === "object" && Array.isArray(res.contexts)) {
+    const translated = translateContextsArray(res.contexts);
+    return { ...res, contexts: translated };
+  }
+  return res;
+}
+
+export function patchRefreshContextOn(target, getConfig, mountToken) {
+  if (!isPatchActive(mountToken) || !target || typeof target !== "object") return;
+  bindReceiverConfig(target, mountToken, getConfig);
   let p = target;
   while (p && p !== Object.prototype) {
     const desc = Object.getOwnPropertyDescriptor(p, "refreshContext");
@@ -1136,11 +1548,12 @@ export function patchRefreshContextOn(target) {
         const orig = desc.value.__zhOrig ?? origDesc.value;
         const wrapped = function (assembly, context) {
           const res = orig.call(this, assembly, context);
-          if (!isPatchActive()) return res;
-          if (res && Array.isArray(res.contexts)) {
-            res.contexts = translateContextsArray(res.contexts);
+          const cfg = readReceiverConfig(this);
+          if (!cfg || !cfg.translateSystemPrompt) return res;
+          if (res && typeof res.then === "function") {
+            return res.then((resolved) => translateRefreshResult(resolved));
           }
-          return res;
+          return translateRefreshResult(res);
         };
         wrapped.__zhOrig = orig;
         wrapped.__zhOrigDesc = origDesc;
@@ -1156,10 +1569,11 @@ export function patchRefreshContextOn(target) {
   }
 }
 
-export function patchRuntimeContextOn(agent) {
-  if (!isPatchActive()) return;
+export function patchRuntimeContextOn(agent, getConfig, mountToken) {
+  if (!isPatchActive(mountToken)) return;
   const rc = agent?.runtimeContext;
   if (!rc || typeof rc !== "object") return;
+  bindReceiverConfig(rc, mountToken, getConfig);
   let p = rc;
   while (p && p !== Object.prototype) {
     const desc = Object.getOwnPropertyDescriptor(p, "project");
@@ -1171,8 +1585,10 @@ export function patchRuntimeContextOn(agent) {
           // Preserve arity, canonical contributions, and upstream committed state.
           // rc.1 compares rendered text; rc.2 compares structured sections.
           const msg = orig.apply(this, args);
-          if (!isPatchActive() || !msg) return msg;
-          const translated = translatePreStepMessage(msg);
+          if (!msg) return msg;
+          const cfg = readReceiverConfig(this);
+          if (!cfg || !cfg.translateSystemPrompt) return msg;
+          const translated = translatePreStepMessage(msg, { allowTimeContextAnchor: false });
           if (typeof args[0] === "string" && typeof this?.retained?.text === "string") {
             const parts = translated.content;
             if (parts?.length === 1 && parts[0]?.type === "text" &&
@@ -1207,7 +1623,6 @@ const SKILL_DESC_ZH = {
   "agy-staffer": "以极简无预设角色模板将通用任务委派给 Google Antigravity CLI（agy 助手），适用于不属于调研/审查/实现/快问专职角色的任务，或调用生图（generate_image）等 agy 原生专属工具。",
   "cordis-composition-reference": "编写或阅读当前 Harness 的 Cordis 组合补丁（bundle patch）或智能体预设（preset），需要查询 Loader YAML 语法（insert、按 id 覆写、group、disabled、isolate、!!js）或可安装插件包清单时使用。",
   "cordis-plugin-development": "在当前 Harness Profile 中设计、审查、添加、启用、禁用、安装、配置或调试插件、组合包、功能、页面、面板、工具或 MCP 连接（包括默认禁用的内置插件），以及实现未指定其他宿主的 Web UI 视觉组件/挂件时使用。",
-  "cua-driver": "通过 cua-driver CLI 或 MCP 服务器驱动本机原生 GUI 应用；抓取无障碍树快照，使用快照绑定的 element_token、原生菜单路径、精确窗口几何或像素坐标执行操作并验证状态。",
   "diagnose-windows-sandbox-acl": "在 Windows 上遇到非预期的 DSH 沙盒访问拒绝（工作区无法写入/列目录或常规可读路径被拒）时使用；单条内置命令即可检查路径及祖先节点并修复已证实的 ACL 问题。",
   "dsh-badge": "为使用 DeepSeek Harness 产出的文档、PR、MR 等内容添加官方“powered by dsh”徽章，或在创建 PR/MR 及用户索取 dsh 徽章素材时使用。",
   "editing-cordis-compositions": "创建、修改或验证当前 Harness 的智能体预设（preset）或其他 Cordis 组合配置（包括判断放宿主级还是预设级、验证预设能否正常挂载）时使用。",
@@ -1390,11 +1805,18 @@ export function translatePreStepMessage(msg, options = {}) {
         : "";
 
   const allowAnchor = options?.allowTimeContextAnchor !== false;
+  const washoutRouteCandidate = hasRouteInfo(options)
+    ? options
+    : hasRouteInfo(options?.payload)
+      ? options.payload
+      : resolvedFamily;
+  const washoutModelSupported = supportsZhReasoningWashoutAnchor(washoutRouteCandidate);
   const washoutDetected =
     allowAnchor &&
     (typeof options?.washoutDetected === "boolean"
       ? options.washoutDetected
-      : shouldInjectWashoutAnchor(
+      : washoutModelSupported &&
+        shouldInjectWashoutAnchor(
           options?.recentToolOutputs ?? options?.stepMessages ?? options?.payload ?? null,
           { decisionMessages: options?.decisionMessages }
         ));
@@ -1474,13 +1896,52 @@ export function translatePreStepMessage(msg, options = {}) {
   return changed ? { ...msg, content: newContent } : msg;
 }
 
-export function apply(ctx) {
+export function transformAssembly(res, config, defaultPrompt = DEFAULT_CUSTOM_PROMPT) {
+  if (!res || typeof res !== "object") return res;
+  const cfg = resolvePluginConfig(config, defaultPrompt);
+  let out = res;
+
+  if (Array.isArray(res.sections)) {
+    const hasOwned = res.sections.some((sec) => OWNED_SECTION_NAMES.has(sec?.name));
+    if (cfg.translateSystemPrompt || cfg.hasCustomPrompt || hasOwned) {
+      const nextSections = [];
+      for (const sec of res.sections) {
+        if (OWNED_SECTION_NAMES.has(sec?.name)) continue;
+        if (!cfg.translateSystemPrompt || !sec || typeof sec.text !== "string") {
+          nextSections.push(sec);
+          continue;
+        }
+        const translatedText = translateSectionText(sec.text);
+        nextSections.push(
+          translatedText === sec.text ? sec : { ...sec, text: translatedText }
+        );
+      }
+      if (cfg.hasCustomPrompt) {
+        nextSections.push({
+          name: CUSTOM_SECTION_NAME,
+          order: Number.MAX_SAFE_INTEGER,
+          text: cfg.customPrompt
+        });
+      }
+      out = { ...out, sections: nextSections };
+    }
+  }
+
+  if (cfg.translateSystemPrompt && Array.isArray(res.contexts)) {
+    out = { ...out, contexts: translateContextsArray(res.contexts) };
+  }
+
+  return out;
+}
+
+export function apply(ctx, config) {
   lifecycleManaged = true;
   const mountToken = Symbol("dsh-prompt-zh-mount");
   activeMounts.add(mountToken);
-  const lastModelFamilyByAgent = new WeakMap();
   const agentPreStepDisposers = new Map();
   let mountActive = true;
+
+  const readConfig = () => resolvePluginConfig(config, DEFAULT_CUSTOM_PROMPT);
 
   const detachPreStepOnAgent = (agent) => {
     if (!agent || typeof agent !== "object") return;
@@ -1502,82 +1963,32 @@ export function apply(ctx) {
       }
       agentPreStepDisposers.clear();
       activeMounts.delete(mountToken);
+      unbindMountReceivers(mountToken);
       if (activeMounts.size === 0) {
         unpatchAllPrototypes();
       }
     }, "dsh-prompt-zh: restore patched prototypes and scoped listeners on unload");
   }
 
-  const resolveModelFamilyFor = (ctxOrPayload) => {
-    if (hasRouteInfo(ctxOrPayload)) {
-      return detectModelFamily(ctxOrPayload);
-    }
-    const agent = ctxOrPayload?.agent;
-    if (agent && typeof agent === "object" && lastModelFamilyByAgent.has(agent)) {
-      return lastModelFamilyByAgent.get(agent);
-    }
-    return "default";
-  };
-
   const preStepHandler = async (payload, next) => {
     if (!mountActive) return next();
     try {
-      if (payload?.agent) patchRuntimeContextOn(payload.agent);
+      if (payload?.agent) patchRuntimeContextOn(payload.agent, readConfig, mountToken);
     } catch {}
     const decision = await next();
     if (!mountActive || !decision || decision.kind === "reject" || !Array.isArray(decision.messages)) {
       return decision;
     }
-    const modelFamily = resolveModelFamilyFor(payload);
-    if (payload?.agent && typeof payload.agent === "object" && hasRouteInfo(payload)) {
-      lastModelFamilyByAgent.set(payload.agent, modelFamily);
-    }
-    const washout = detectEnglishToolWashout(payload, { decisionMessages: decision.messages });
-    const priorAssistant = hasPriorAssistantMessage(payload, decision.messages);
-    const minimaxTurn0Allowed =
-      modelFamily === "minimax" && !priorAssistant && !washout.triggered
-        ? shouldInjectMinimaxTurn0Anchor(payload, decision.messages)
-        : true;
-    let lastTimeContextIdx = -1;
-    for (let i = 0; i < decision.messages.length; i += 1) {
-      if (decision.messages[i]?.source?.kind === "time-context") {
-        lastTimeContextIdx = i;
-      }
+    const cfg = readConfig();
+    if (!cfg.translateSystemPrompt) {
+      return decision;
     }
     let anyChanged = false;
-    const translatedMessages = decision.messages.map((msg, idx) => {
-      const isLatestTimeContext = idx === lastTimeContextIdx;
-      const translateOpts = {
-        modelFamily,
-        payload,
-        decisionMessages: decision.messages,
-        washoutDetected: isLatestTimeContext ? washout.triggered : false,
-        allowTimeContextAnchor: isLatestTimeContext,
-        minimaxTurn0Allowed,
-        ...(priorAssistant ? { isTurnZero: false } : {})
-      };
-      const out = translatePreStepMessage(msg, translateOpts);
+    const translatedMessages = decision.messages.map((msg) => {
+      const out = translatePreStepMessage(msg, { allowTimeContextAnchor: false });
       if (out !== msg) anyChanged = true;
       return out;
     });
-
-    // When dsh-time-context throttled (10-min refreshIntervalMs) or is absent, append one
-    // deep-frozen notice UserMessage if sparse_en_150 washout or density-allowed MiniMax Turn-0 requires an anchor.
-    if (lastTimeContextIdx === -1) {
-      const turnZero = priorAssistant
-        ? false
-        : isTurnZeroOrFirstStep("", payload, decision.messages);
-      const fallbackAnchor = washout.triggered
-        ? SPARSE_ENGLISH_WASHOUT_ANCHOR
-        : modelFamily === "minimax" && turnZero && minimaxTurn0Allowed
-          ? MINIMAX_TURN0_USER_RULE
-          : "";
-      if (fallbackAnchor && !messageListHasLangAnchor(translatedMessages)) {
-        translatedMessages.push(createDeepFrozenAnchorMessage(fallbackAnchor));
-        anyChanged = true;
-      }
-    }
-
     return anyChanged
       ? { ...decision, messages: translatedMessages }
       : decision;
@@ -1606,7 +2017,7 @@ export function apply(ctx) {
 
   try {
     for (const agent of ctx.agents?.list?.() ?? []) {
-      patchRuntimeContextOn(agent);
+      patchRuntimeContextOn(agent, readConfig, mountToken);
       attachPreStepOnAgent(agent);
     }
   } catch {}
@@ -1614,7 +2025,7 @@ export function apply(ctx) {
   try {
     ctx.on("agent/created", ({ agent }) => {
       try {
-        patchRuntimeContextOn(agent);
+        patchRuntimeContextOn(agent, readConfig, mountToken);
         attachPreStepOnAgent(agent);
       } catch {}
     }, { global: true });
@@ -1630,7 +2041,7 @@ export function apply(ctx) {
 
   try {
     const sp = ctx.get?.("systemPrompt") ?? ctx.systemPrompt;
-    if (sp) patchRefreshContextOn(sp);
+    if (sp) patchRefreshContextOn(sp, readConfig, mountToken);
   } catch {}
 
   ctx.on(
@@ -1639,46 +2050,17 @@ export function apply(ctx) {
       if (!mountActive) return next();
       try {
         const sp = ctx.get?.("systemPrompt") ?? ctx.systemPrompt ?? this;
-        if (sp) patchRefreshContextOn(sp);
+        if (sp) patchRefreshContextOn(sp, readConfig, mountToken);
       } catch {}
       try {
         if (context?.agent) {
-          patchRuntimeContextOn(context.agent);
+          patchRuntimeContextOn(context.agent, readConfig, mountToken);
           attachPreStepOnAgent(context.agent);
-          if (hasRouteInfo(context)) {
-            lastModelFamilyByAgent.set(context.agent, detectModelFamily(context));
-          }
         }
       } catch {}
       const res = await next();
       if (!mountActive || !res) return res;
-      if (Array.isArray(res.sections)) {
-        const hasIdentity = res.sections.some((sec) => sec?.name === "harness:identity");
-        const sections = hasIdentity
-          ? res.sections
-          : [{ name: "harness:identity", text: HARNESS_IDENTITY_ZH }, ...res.sections];
-        res.sections = sections.map((sec) => {
-          if (!sec || typeof sec.text !== "string") return sec;
-          if (sec.name === "harness:identity") {
-            return { ...sec, text: HARNESS_IDENTITY_ZH };
-          }
-          return { ...sec, text: translateSectionText(sec.text) };
-        });
-      }
-      if (
-        Array.isArray(res.sections) &&
-        !res.sections.some(
-          (sec) =>
-            sec?.name === "dsh-prompt-zh:language" ||
-            (typeof sec?.text === "string" && sec.text.includes(LANG_SECTION_HEADING))
-        )
-      ) {
-        res.sections.push({ name: "dsh-prompt-zh:language", text: LANG_SECTION_TEXT });
-      }
-      if (Array.isArray(res.contexts)) {
-        res.contexts = translateContextsArray(res.contexts);
-      }
-      return res;
+      return transformAssembly(res, readConfig(), DEFAULT_CUSTOM_PROMPT);
     },
     { global: true, prepend: true }
   );
